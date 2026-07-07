@@ -1,0 +1,7 @@
+.venv/
+.vscode/
+.codegraph/
+.reasonix/
+__pycache__/
+*.pyc
+.env
