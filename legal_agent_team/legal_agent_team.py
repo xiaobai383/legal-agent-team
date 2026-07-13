@@ -31,24 +31,17 @@ from agno.models.openai import OpenAIChat
 # Embedding 模型
 from agno.knowledge.embedder.ollama import OllamaEmbedder
 
-# 分块策略
-from agno.knowledge.chunking.recursive import RecursiveChunking
-
-# Qdrant 搜索类型
+# Qdrant 搜索类型 + 融合策略
 from agno.vectordb.search import SearchType
+from qdrant_client import models as qdrant_models
 
-# 工具
-from agno.tools.duckduckgo import DuckDuckGoTools
+# 重排序
+from agno.knowledge.reranker.sentence_transformer import SentenceTransformerReranker
+
+# 共享黑板模块
+from blackboard import create_blackboard_tools, get_blackboard_for_context
 
 load_dotenv()
-
-# 强制清空系统代理，避免 httpx/requests 通过无效代理连接（用户 Windows 注册表有代理但未运行）
-os.environ["HTTP_PROXY"] = ""
-os.environ["HTTPS_PROXY"] = ""
-os.environ["http_proxy"] = ""
-os.environ["https_proxy"] = ""
-os.environ["NO_PROXY"] = "*"
-os.environ["no_proxy"] = "*"
 
 # ============================================
 # 常量配置
@@ -80,7 +73,7 @@ def init_session_state():
     if "llm_model" not in st.session_state:
         st.session_state.llm_model = LLM_MODEL
     if "qdrant_url" not in st.session_state:
-        st.session_state.qdrant_url = os.getenv("QDRANT_URL", "http://localhost:6333")
+        st.session_state.qdrant_url = os.getenv("QDRANT_URL", "")
     if "qdrant_api_key" not in st.session_state:
         st.session_state.qdrant_api_key = os.getenv("QDRANT_API_KEY", "")
     if "vector_db" not in st.session_state:
@@ -120,21 +113,70 @@ def check_ollama():
 
 
 # ============================================
-# Qdrant 初始化
+# Qdrant 初始化（混合检索 + 重排序）
 # ============================================
 def init_qdrant():
-    """初始化 Qdrant 向量数据库"""
+    """初始化 Qdrant 向量数据库，支持本地模式和远程模式"""
     try:
-        vector_db = Qdrant(
-            collection=COLLECTION_NAME,
-            url=st.session_state.qdrant_url,
-            api_key=st.session_state.qdrant_api_key or None,
-            embedder=OllamaEmbedder(
-                id=OLLAMA_EMBEDDING_MODEL,
-                host=OLLAMA_BASE_URL,
-                dimensions=768,
-            ),
+        # 重排序器: 使用本地已缓存的 bge-reranker-large 模型
+        reranker = SentenceTransformerReranker(
+            model="BAAI/bge-reranker-large",
+            top_n=5,
         )
+
+        embedder = OllamaEmbedder(
+            id=OLLAMA_EMBEDDING_MODEL,
+            host=OLLAMA_BASE_URL,
+            dimensions=768,
+            timeout=300,  # 5 分钟超时，避免 502 错误
+        )
+
+        # 判断使用本地模式还是远程模式
+        qdrant_url = st.session_state.get("qdrant_url", "")
+        use_local = not qdrant_url or qdrant_url.startswith("local:")
+
+        if use_local:
+            # 本地模式: 数据存储在本地文件，无需 Qdrant 服务器
+            local_path = os.path.join(os.path.dirname(__file__), "qdrant_data")
+            os.makedirs(local_path, exist_ok=True)
+            vector_db = Qdrant(
+                collection=COLLECTION_NAME,
+                path=local_path,
+                embedder=embedder,
+                search_type=SearchType.hybrid,
+                hybrid_fusion_strategy=qdrant_models.Fusion.RRF,
+                reranker=reranker,
+            )
+            st.info(f"📁 Qdrant 本地模式: 数据存储在 {local_path}")
+        else:
+            # 远程模式: 连接 Qdrant 服务器
+            vector_db = Qdrant(
+                collection=COLLECTION_NAME,
+                url=qdrant_url,
+                api_key=st.session_state.qdrant_api_key or None,
+                embedder=embedder,
+                search_type=SearchType.hybrid,
+                hybrid_fusion_strategy=qdrant_models.Fusion.RRF,
+                reranker=reranker,
+            )
+
+        # 检测 collection 是否支持 hybrid (需要 sparse 向量)
+        # 只有当 collection 为空时才重建，已有数据则跳过
+        try:
+            collection_info = vector_db.client.get_collection(vector_db.collection)
+            if collection_info.config.params.sparse_vectors is None:
+                if collection_info.points_count == 0:
+                    # 空 collection，可以安全重建
+                    st.warning("⚠️ 检测到旧空 collection 不支持混合检索，正在重建...")
+                    vector_db.client.delete_collection(vector_db.collection)
+                    st.session_state.knowledge_seeded = False
+                else:
+                    # 有数据的 collection，跳过重建，降级使用纯向量检索
+                    st.info(f"ℹ️ 检测到已有 collection ({collection_info.points_count} 条数据)，跳过混合检索重建")
+                    st.session_state.knowledge_seeded = True
+        except Exception:
+            pass
+
         return vector_db
     except Exception as e:
         st.error(f"🔴 Qdrant 连接失败: {str(e)}")
@@ -213,79 +255,125 @@ def process_document(uploaded_file, vector_db: Qdrant):
 
 
 # ============================================
-# 创建 LLM 模型实例
+# 创建 LLM 模型实例（多后端支持）
 # ============================================
 def create_llm():
-    """创建 LLM 实例（兼容 DeepSeek / OpenAI 等 OpenAI 兼容接口）"""
+    """创建 LLM 实例，支持 DeepSeek / OpenAI / Ollama 多后端一键切换"""
+    provider = st.session_state.get("llm_provider", "DeepSeek (推荐)")
     api_key = st.session_state.llm_api_key
     base_url = st.session_state.llm_base_url
     model_name = st.session_state.llm_model
 
-    return OpenAIChat(
-        id=model_name,
-        api_key=api_key,
-        base_url=base_url,
-        role_map={"system": "system", "user": "user", "assistant": "assistant", "tool": "tool"},
-    )
+    if provider == "Ollama (本地)":
+        from agno.models.ollama import Ollama
+        return Ollama(
+            id=model_name,
+            host=base_url or "http://localhost:11434",
+        )
+    else:
+        return OpenAIChat(
+            id=model_name,
+            api_key=api_key,
+            base_url=base_url,
+            role_map={"system": "system", "user": "user", "assistant": "assistant", "tool": "tool"},
+        )
 
 
 # ============================================
 # 创建法律智能体团队
 # ============================================
 def create_legal_team(knowledge_base):
-    """创建 4 个法律 Agent 组成的协作团队"""
+    """创建 4 个法律 Agent 组成的协作团队（集成共享黑板）"""
     llm = create_llm()
 
+    # 黑板初始状态
+    initial_bb = {"blackboard": {"version": 0, "data": {}, "changelog": []}}
+
     # ---- Agent 1: 法律研究员 ----
+    #   权限: 可写 research.*, shared_context.*; 可读全量
+    #   上下文: 仅注入 research 模块
     legal_researcher = Agent(
         name="Legal Researcher",
         role="法律研究专家 - 检索相关法律案例和判例",
         model=llm,
-        tools=[DuckDuckGoTools()],
+        tools=[
+            *create_blackboard_tools(author="researcher"),
+        ],
         knowledge=knowledge_base,
         search_knowledge=True,
         instructions=[
+            "【当前黑板状态】\n" + get_blackboard_for_context(initial_bb, "researcher"),
             "你是一位资深法律研究员。",
-            "搜索知识库和网络，查找相关的法律案例、法条和判例。",
+            "搜索知识库，查找相关的法律案例、法条和判例。",
+            "【协作指令】完成研究后，用 read_blackboard 获取 version，"
+            "再用 write_blackboard(key='research.key_laws', value=[...], expected_version=N) 写入发现。",
+            "【权限提示】你只能写入 research.* 和 shared_context.* 路径。",
             "提供详细的研究摘要，并附上来源引用。",
             "引用上传文档中的具体条款作为依据。",
         ],
         markdown=True,
+        add_session_state_to_context=False,
     )
 
     # ---- Agent 2: 合同分析师 ----
+    #   权限: 可写 analysis.*, shared_context.*; 可读全量
+    #   上下文: 注入 research + analysis 模块 (可参考研究员发现)
     contract_analyst = Agent(
         name="Contract Analyst",
         role="合同分析专家 - 审查合同条款和风险",
         model=llm,
+        tools=[
+            *create_blackboard_tools(author="analyst"),
+        ],
         knowledge=knowledge_base,
         search_knowledge=True,
         instructions=[
+            "【当前黑板状态】\n" + get_blackboard_for_context(initial_bb, "analyst"),
             "你是一位资深合同审查专家。",
+            "【协作指令】先用 read_blackboard 查看 research.* 中研究员的发现，"
+            "重点关注其提到的法条对应条款。记录 version 号。",
+            "【协作指令】完成后用 write_blackboard(key='analysis.risk_clauses', "
+            "value=[...], expected_version=N) 写入分析结果。",
+            "【权限提示】你只能写入 analysis.* 和 shared_context.* 路径。",
             "全面审查合同，识别关键条款、义务和潜在问题。",
             "引用文档中的具体条款进行分析。",
             "指出不明确或有风险的条款。",
         ],
         markdown=True,
+        add_session_state_to_context=False,
     )
 
     # ---- Agent 3: 法律策略师 ----
+    #   权限: 可写 strategy.*, shared_context.*; 可读全量
+    #   上下文: 注入 research + analysis + strategy 模块 (看到全部前序结果)
     legal_strategist = Agent(
         name="Legal Strategist",
         role="法律策略专家 - 制定应对策略和风险评估",
         model=llm,
+        tools=[
+            *create_blackboard_tools(author="strategist"),
+        ],
         knowledge=knowledge_base,
         search_knowledge=True,
         instructions=[
+            "【当前黑板状态】\n" + get_blackboard_for_context(initial_bb, "strategist"),
             "你是一位资深法律策略顾问。",
-            "基于研究结果，制定全面的法律策略。",
+            "【协作指令】必须先用 read_blackboard 读取 research.* 和 analysis.* 的完整内容，"
+            "再制定策略。注意记录 version 号。",
+            "【协作指令】完成后用 write_blackboard(key='strategy.recommendations', "
+            "value=[...], expected_version=N) 写入策略。",
+            "【权限提示】你只能写入 strategy.* 和 shared_context.* 路径。",
+            "基于研究和分析结果，制定全面的法律策略。",
             "提供可操作的建议，权衡风险与机遇。",
             "给出具体、实用的法律行动方案。",
         ],
         markdown=True,
+        add_session_state_to_context=False,
     )
 
     # ---- Team Lead: 团队协调者 ----
+    #   权限: 可写全量; 可读全量
+    #   上下文: 全量注入
     legal_team = Team(
         name="Legal Team Lead",
         model=llm,
@@ -293,13 +381,19 @@ def create_legal_team(knowledge_base):
         knowledge=knowledge_base,
         search_knowledge=True,
         instructions=[
+            "【当前黑板状态】\n" + get_blackboard_for_context(initial_bb, "team_lead"),
             "你是一位资深法律团队负责人，协调多位法律专家。",
+            "【黑板协调】关注黑板版本号变化，确保各专家按顺序完成工作。",
+            "【黑板协调】最终输出时，用 read_blackboard 读取 research/analysis/strategy 三个命名空间，"
+            "整合为全面的法律意见。",
+            "【乐观锁】如果收到 version_conflict 错误，重新读取后再操作。",
             "确保每个专家充分发挥其专长。",
-            "整合各专家的分析，输出全面、有深度的法律意见。",
             "确保所有建议都有文档和法条依据。",
-            "每次分析时，先搜索知识库获取相关信息。",
         ],
         markdown=True,
+        session_state=initial_bb,
+        add_session_state_to_context=False,
+        share_member_interactions=True,
     )
 
     return legal_team
@@ -364,10 +458,11 @@ def main():
         # ---------- LLM 配置 ----------
         llm_provider = st.selectbox(
             "LLM 提供商",
-            ["DeepSeek (推荐)", "OpenAI", "自定义 OpenAI 兼容"],
+            ["DeepSeek (推荐)", "OpenAI", "Ollama (本地)", "自定义 OpenAI 兼容"],
             index=0,
-            help="选择 LLM 后端。DeepSeek 性价比高，国内访问快。",
+            help="选择 LLM 后端。DeepSeek 性价比比高，国内访问快。Ollama 完全离线运行。",
         )
+        st.session_state.llm_provider = llm_provider
 
         if llm_provider == "DeepSeek (推荐)":
             default_key = DEEPSEEK_API_KEY or ""
@@ -377,35 +472,57 @@ def main():
             default_key = os.getenv("OPENAI_API_KEY", "")
             default_base = "https://api.openai.com/v1"
             default_model = "gpt-4o"
+        elif llm_provider == "Ollama (本地)":
+            default_key = ""
+            default_base = "http://localhost:11434"
+            default_model = "llama3.1"
         else:
             default_key = ""
             default_base = "https://api.openai.com/v1"
             default_model = "deepseek-chat"
 
-        api_key = st.text_input(
-            "API Key",
-            type="password",
-            value=default_key,
-            help="输入你的 API Key",
-        )
-        if api_key:
-            st.session_state.llm_api_key = api_key
+        if llm_provider == "Ollama (本地)":
+            st.info("💡 Ollama 本地运行，无需 API Key。请确保 Ollama 已启动。")
+            base_url = st.text_input(
+                "Ollama 地址",
+                value=default_base,
+                help="Ollama 服务地址，默认 http://localhost:11434",
+            )
+            if base_url:
+                st.session_state.llm_base_url = base_url
+            model_name = st.text_input(
+                "Ollama 模型",
+                value=default_model,
+                help="如: llama3.1, qwen2.5, deepseek-r1:8b",
+            )
+            if model_name:
+                st.session_state.llm_model = model_name
+            st.session_state.llm_api_key = ""
+        else:
+            api_key = st.text_input(
+                "API Key",
+                type="password",
+                value=default_key,
+                help="输入你的 API Key",
+            )
+            if api_key:
+                st.session_state.llm_api_key = api_key
 
-        base_url = st.text_input(
-            "API Base URL",
-            value=default_base,
-            help="OpenAI 兼容接口的地址",
-        )
-        if base_url:
-            st.session_state.llm_base_url = base_url
+            base_url = st.text_input(
+                "API Base URL",
+                value=default_base,
+                help="OpenAI 兼容接口的地址",
+            )
+            if base_url:
+                st.session_state.llm_base_url = base_url
 
-        model_name = st.text_input(
-            "模型名称",
-            value=default_model,
-            help="如: deepseek-chat, gpt-4o, deepseek-reasoner",
-        )
-        if model_name:
-            st.session_state.llm_model = model_name
+            model_name = st.text_input(
+                "模型名称",
+                value=default_model,
+                help="如: deepseek-chat, gpt-4o, deepseek-reasoner",
+            )
+            if model_name:
+                st.session_state.llm_model = model_name
 
         st.divider()
 
@@ -438,22 +555,34 @@ def main():
         # ---------- Qdrant 配置 ----------
         st.header("🗄️ 向量数据库 (Qdrant)")
 
-        qdrant_url = st.text_input(
-            "Qdrant URL",
-            value=st.session_state.qdrant_url,
-            help="本地: http://localhost:6333  云端: 从 Qdrant Cloud 获取",
+        qdrant_mode = st.selectbox(
+            "Qdrant 模式",
+            ["本地模式 (无需服务器)", "远程模式 (Qdrant Server/Cloud)"],
+            index=0,
+            help="本地模式: 数据存储在本地文件，无需安装 Qdrant 服务器。远程模式: 连接 Qdrant Server 或 Cloud。",
         )
-        if qdrant_url:
-            st.session_state.qdrant_url = qdrant_url
 
-        qdrant_key = st.text_input(
-            "Qdrant API Key（可选）",
-            type="password",
-            value=st.session_state.qdrant_api_key,
-            help="本地 Qdrant 不需要；云端需要",
-        )
-        if qdrant_key:
-            st.session_state.qdrant_api_key = qdrant_key
+        if qdrant_mode == "本地模式 (无需服务器)":
+            st.info("📁 本地模式: 数据存储在项目目录下的 qdrant_data/ 文件夹")
+            st.session_state.qdrant_url = ""
+            st.session_state.qdrant_api_key = ""
+        else:
+            qdrant_url = st.text_input(
+                "Qdrant URL",
+                value=st.session_state.get("qdrant_url", "http://localhost:6333"),
+                help="本地: http://localhost:6333  云端: 从 Qdrant Cloud 获取",
+            )
+            if qdrant_url:
+                st.session_state.qdrant_url = qdrant_url
+
+            qdrant_key = st.text_input(
+                "Qdrant API Key（可选）",
+                type="password",
+                value=st.session_state.get("qdrant_api_key", ""),
+                help="本地 Qdrant 不需要；云端需要",
+            )
+            if qdrant_key:
+                st.session_state.qdrant_api_key = qdrant_key
 
         if st.button("🔄 连接 Qdrant", use_container_width=True):
             st.session_state.vector_db = init_qdrant()
@@ -502,7 +631,9 @@ def main():
         if new_files:
             with st.spinner(f"正在处理 {len(new_files)} 份文档..."):
                 try:
-                    knowledge_base = Knowledge(vector_db=st.session_state.vector_db)
+                    knowledge_base = Knowledge(
+                        vector_db=st.session_state.vector_db,
+                    )
                     for f in new_files:
                         ext = os.path.splitext(f.name)[1] or ".pdf"
                         with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
@@ -563,9 +694,17 @@ def main():
                 st.warning("请先输入你的问题")
                 st.stop()
 
-            with st.spinner("🤖 法律团队正在分析中，请稍候..."):
+            with st.spinner("🤖 法律团队正在分析中（通过共享黑板协作）..."):
                 try:
-                    # 构建查询
+                    # 构建查询（包含黑板协议指令）
+                    bb_protocol = (
+                        "\n【黑板协作协议】\n"
+                        "1. 每个专家先用 read_blackboard 获取当前黑板状态和 version\n"
+                        "2. 完成分析后用 write_blackboard 写入自己的发现，必须传入 expected_version\n"
+                        "3. 如果收到 version_conflict，用返回的 latest_data 重新决策后重试\n"
+                        "4. Team Lead 最终用 read_blackboard 整合所有专家的发现\n"
+                    )
+
                     if analysis_type != "💭 自定义查询":
                         combined_query = f"""
                         Using the uploaded document as reference:
@@ -575,6 +714,7 @@ def main():
                         
                         Please search the knowledge base and provide specific references 
                         from the document. 请用中文回答。
+                        {bb_protocol}
                         """
                     else:
                         combined_query = f"""
@@ -584,13 +724,14 @@ def main():
                         Please search the knowledge base and provide specific references 
                         from the document. 请用中文回答。
                         Focus Areas: {', '.join(config['agents'])}
+                        {bb_protocol}
                         """
 
-                    # 第一次分析
+                    # 执行分析（黑板机制自动同步）
                     response = st.session_state.legal_team.run(combined_query)
 
                     # 显示结果
-                    tabs = st.tabs(["📊 详细分析", "📌 关键点", "💡 建议"])
+                    tabs = st.tabs(["📊 详细分析", "📌 关键点", "💡 建议", "📋 黑板状态"])
 
                     with tabs[0]:
                         st.markdown("### 详细分析")
@@ -628,6 +769,22 @@ def main():
                             """
                         )
                         st.markdown(rec.content or "建议生成完成")
+
+                    # 黑板状态展示
+                    with tabs[3]:
+                        st.markdown("### 共享黑板状态")
+                        bb_state = st.session_state.legal_team.session_state.get("blackboard", {})
+                        st.json(bb_state)
+
+                        if bb_state.get("changelog"):
+                            st.markdown("#### 变更历史")
+                            for entry in bb_state["changelog"]:
+                                st.markdown(
+                                    f"- **v{entry['version']}** | "
+                                    f"`{entry['key']}` | "
+                                    f"by **{entry['author']}** | "
+                                    f"{entry.get('timestamp', '')}"
+                                )
 
                 except Exception as e:
                     st.error(f"分析过程出错: {str(e)}")
