@@ -1,0 +1,135 @@
+:root {
+  color: #18201d;
+  background: #f3f0e8;
+  font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+.shell {
+  min-height: 100vh;
+  padding: clamp(2rem, 7vw, 6rem);
+  background:
+    radial-gradient(circle at 85% 15%, rgb(178 140 70 / 18%), transparent 28rem),
+    linear-gradient(135deg, #f7f4ed 0%, #ece8dc 100%);
+}
+
+.hero {
+  max-width: 760px;
+}
+
+.eyebrow {
+  margin: 0 0 1.25rem;
+  color: #8a6426;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+}
+
+h1 {
+  margin: 0;
+  font-family: Georgia, "Songti SC", serif;
+  font-size: clamp(3rem, 8vw, 6.5rem);
+  font-weight: 500;
+  letter-spacing: -0.05em;
+  line-height: 0.98;
+}
+
+.summary {
+  max-width: 660px;
+  margin: 2rem 0;
+  color: #54605b;
+  font-size: clamp(1rem, 2vw, 1.25rem);
+  line-height: 1.8;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.65rem 1rem;
+  border: 1px solid rgb(24 32 29 / 14%);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 45%);
+  font-size: 0.9rem;
+}
+
+.status__dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: #b08b48;
+}
+
+.status--ready .status__dot {
+  background: #2f7a57;
+}
+
+.status--error .status__dot {
+  background: #a3463d;
+}
+
+.boundaries {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  max-width: 1050px;
+  margin-top: clamp(4rem, 10vw, 8rem);
+  overflow: hidden;
+  border: 1px solid rgb(24 32 29 / 12%);
+  border-radius: 1.25rem;
+  background: rgb(24 32 29 / 12%);
+}
+
+.boundaries article {
+  min-height: 210px;
+  padding: 1.75rem;
+  background: rgb(250 248 242 / 92%);
+}
+
+.boundaries span {
+  color: #9b783a;
+  font-family: Georgia, serif;
+  font-size: 0.85rem;
+}
+
+.boundaries h2 {
+  margin: 3rem 0 0.75rem;
+  font-size: 1.15rem;
+}
+
+.boundaries p {
+  margin: 0;
+  color: #65706b;
+  line-height: 1.7;
+}
+
+@media (max-width: 760px) {
+  .boundaries {
+    grid-template-columns: 1fr;
+  }
+
+  .boundaries article {
+    min-height: auto;
+  }
+
+  .boundaries h2 {
+    margin-top: 1.5rem;
+  }
+}

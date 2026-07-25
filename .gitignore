@@ -5,3 +5,10 @@
 __pycache__/
 *.pyc
 .env
+node_modules/
+dist/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+*.tsbuildinfo

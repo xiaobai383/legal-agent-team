@@ -1,0 +1,12 @@
+.git
+.gitignore
+.venv
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/node_modules
+**/dist
+*.pyc
+*.docx
+legal_agent_team
+qdrant_data

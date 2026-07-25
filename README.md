@@ -1,129 +1,68 @@
-# Legal Agent Team
+# 法律智能助手
 
-面向中文法律分析场景的多智能体 RAG 系统。项目通过多个 Agent 分工协作，结合中国法律条文知识库、混合检索和多模型后端，支持法规检索、案情分析、策略生成与结构化结果输出。
+本仓库正在按独立里程碑，将旧版法律 Agent 与隐私优先工作流助手重构为企业就绪的法律助手。
 
-## Highlights
+## 当前状态
 
-- 多智能体协作：基于 Agno 构建研究员、分析师、策略师、协调者 4 类角色。
-- RAG 检索增强：支持 Qdrant 向量检索、BM25 关键词检索、RRF 融合与重排序。
-- 法律知识库：预加载约 180 部中国法律条文，用于提升法律问答和分析的专业性。
-- 多模型后端：支持 DeepSeek、OpenAI、Ollama 切换，兼容云端 API 与本地离线模型。
-- 可视化交互：基于 Streamlit 提供文档上传、分析模式选择与结构化结果展示。
+当前仅启用里程碑 1：
 
-## What It Solves
+- FastAPI 版本化系统接口
+- Vue 3 + TypeScript + Pinia 应用壳
+- 可复用 SSE 客户端
+- Docker Compose + Caddy 本地运行基线
 
-通用大模型在法律场景中容易出现依据不清、上下文不足和输出结构不稳定的问题。本项目通过“检索增强 + 多 Agent 分工 + 结构化输出”降低幻觉风险，并让法律分析过程更可追踪。
+登录、数据库、文件上传、脱敏、RAG 和多 Agent 尚未接入生产入口。
 
-典型使用场景：
+## 本地开发
 
-- 输入案情描述，检索相关法律条文。
-- 对合同、纠纷、咨询材料进行初步法律分析。
-- 生成争议焦点、适用法条、风险提示和策略建议。
-- 在本地模型环境下完成离线法律知识问答。
+后端：
 
-## Architecture
+```powershell
+py -3.12 -m venv backend\.venv
+uv pip install --python backend\.venv\Scripts\python.exe --require-hashes -r backend\requirements-dev.lock
+backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload
+```
+
+前端：
+
+```powershell
+Set-Location frontend
+npm ci
+npm run dev
+```
+
+容器化启动：
+
+```powershell
+.\scripts\dev.ps1
+```
+
+访问 `http://127.0.0.1:8080`；OpenAPI 文档位于 `http://127.0.0.1:8080/api/v1/docs`。
+
+## 验证
+
+```powershell
+.\scripts\check.ps1
+```
+
+统一检查会执行后端与前端测试、TypeScript 生产构建、依赖审计、旧 Agent 回归测试，以及使用独立 Compose 项目和临时端口的 Caddy 端到端 smoke；测试容器会自动清理。
+
+## Legacy 边界
+
+`legal_agent_team/` 是旧版 Streamlit/Agno 实现，当前保持只读参考状态。新 API 不导入或启动该目录中的代码。
+
+旧版系统面向中文法律分析，使用 Agno 组织研究员、分析师、策略师和协调者，结合 Qdrant、BM25、RRF 与重排序完成法律知识检索，并支持 DeepSeek、OpenAI 和 Ollama 后端。旧入口及其环境变量继续保留，仅用于迁移期间回归验证；新功能只进入 `backend/` 和 `frontend/`。
 
 ```mermaid
 flowchart LR
-    User[User Input / Document] --> UI[Streamlit UI]
-    UI --> Coordinator[Coordinator Agent]
-    Coordinator --> Researcher[Researcher Agent]
-    Coordinator --> Analyst[Analyst Agent]
-    Coordinator --> Strategist[Strategist Agent]
-    Researcher --> Retriever[RAG Retriever]
-    Retriever --> Qdrant[Qdrant Vector Search]
-    Retriever --> BM25[BM25 Keyword Search]
-    Qdrant --> Fusion[RRF Fusion + Rerank]
-    BM25 --> Fusion
-    Fusion --> Agents[Agent Workspace]
-    Agents --> LLM[DeepSeek / OpenAI / Ollama]
-    LLM --> Result[Structured Legal Analysis]
+    User["用户输入或文档"] --> UI["旧版 Streamlit UI"]
+    UI --> Coordinator["协调 Agent"]
+    Coordinator --> Researcher["研究 Agent"]
+    Coordinator --> Analyst["分析 Agent"]
+    Coordinator --> Strategist["策略 Agent"]
+    Researcher --> Retriever["Qdrant + BM25 + RRF"]
+    Retriever --> Agents["旧版共享工作区"]
+    Agents --> LLM["DeepSeek / OpenAI / Ollama"]
 ```
 
-## Tech Stack
-
-| Layer | Tools |
-| --- | --- |
-| Agent Framework | Agno |
-| Backend / Pipeline | Python |
-| Retrieval | Qdrant, BM25, RRF, reranking |
-| LLM Backend | DeepSeek, OpenAI, Ollama |
-| UI | Streamlit |
-| Knowledge Base | Chinese legal statutes |
-
-## Quick Start
-
-> 根据你的真实入口文件调整最后一行命令。如果项目入口不是 `app.py`，请替换成实际文件名。
-
-```bash
-git clone https://github.com/xiaobai383/legal-agent-team.git
-cd legal-agent-team
-
-python -m venv .venv
-.venv\Scripts\activate
-
-pip install -r requirements.txt
-cp .env.example .env
-
-streamlit run app.py
-```
-
-## Environment Variables
-
-```env
-DEEPSEEK_API_KEY=your_deepseek_api_key
-OPENAI_API_KEY=your_openai_api_key
-OLLAMA_BASE_URL=http://localhost:11434
-QDRANT_URL=http://localhost:6333
-```
-
-## Core Features
-
-### 1. Multi-Agent Collaboration
-
-系统将法律分析拆分为多个职责明确的 Agent：
-
-- Researcher：检索相关法律条文和背景资料。
-- Analyst：分析案情事实、争议焦点和法律适用。
-- Strategist：生成处理策略、风险提示和建议路径。
-- Coordinator：协调 Agent 任务、同步上下文并整合最终输出。
-
-### 2. Hybrid RAG Retrieval
-
-检索管线结合语义检索和关键词检索：
-
-- 使用递归切分构建法律条文知识片段。
-- 使用 Qdrant 完成向量相似度检索。
-- 使用 BM25 补足法律关键词、条文编号等精确匹配能力。
-- 使用 RRF 融合多路召回结果，并通过重排序提升上下文质量。
-
-### 3. Multi-Backend LLM Support
-
-项目支持不同模型后端：
-
-- DeepSeek：适合中文法律分析和在线推理。
-- OpenAI：适合通用复杂推理和稳定输出。
-- Ollama：适合本地离线部署和隐私敏感场景。
-
-## Project Structure
-
-```text
-legal-agent-team/
-├── app.py                  # Streamlit entrypoint
-├── requirements.txt
-├── .env.example
-├── legal_agent_team/       # Agent, retrieval, model backend modules
-├── data/                   # Legal statute corpus
-└── README.md
-```
-
-## Roadmap
-
-- 增加案例库检索，支持“法条 + 类案”联合分析。
-- 增加引用来源展示，让每条结论对应可追踪依据。
-- 增加 Docker Compose 一键启动。
-- 增加评测集，用于比较不同模型和检索策略的回答质量。
-
-## Why This Project Matters
-
-这个项目重点展示了我在 LLM 应用开发中的工程能力：能将 Agent 编排、RAG 检索、模型后端适配和可交互界面组合成一个可运行的 AI 应用，而不只是调用单个大模型 API。
+旧版典型能力包括法规检索、案情与争议焦点分析、风险提示、策略建议和本地模型离线问答。它不会被删除，但不会接入新的生产入口。

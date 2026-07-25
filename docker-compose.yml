@@ -1,0 +1,31 @@
+services:
+  api:
+    build:
+      context: ./backend
+    environment:
+      LEGAL_ASSISTANT_SERVICE_NAME: ${LEGAL_ASSISTANT_SERVICE_NAME:-legal-assistant-api}
+      LEGAL_ASSISTANT_APP_VERSION: ${LEGAL_ASSISTANT_APP_VERSION:-0.1.0}
+      LEGAL_ASSISTANT_ENVIRONMENT: ${LEGAL_ASSISTANT_ENVIRONMENT:-development}
+      LEGAL_ASSISTANT_GIT_SHA: ${LEGAL_ASSISTANT_GIT_SHA:-unknown}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=2)"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${LEGAL_ASSISTANT_HTTP_PORT:-8080}:8080"
+    restart: unless-stopped
