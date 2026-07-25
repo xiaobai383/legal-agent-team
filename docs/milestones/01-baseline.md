@@ -26,6 +26,8 @@ uv pip compile backend\pyproject.toml --python-version 3.12 --universal --genera
 uv pip compile backend\pyproject.toml --extra dev --python-version 3.12 --universal --generate-hashes --output-file backend\requirements-dev.lock
 ```
 
+开发锁文件包含 Agno，仅用于运行旧 `legal_agent_team/` 的真实回归测试；生产锁文件和新 API 运行时不包含 Agno。
+
 ## 回滚
 
 本里程碑只增加新目录和根级基础配置。回滚时撤销里程碑提交即可；旧版 `legal_agent_team/` 未修改，可以继续按原方式运行。

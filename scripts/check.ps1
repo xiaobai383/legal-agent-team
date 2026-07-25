@@ -19,7 +19,7 @@ try {
         Pop-Location
     }
 
-    & ".\.venv\Scripts\python.exe" -m pytest legal_agent_team\test_blackboard.py legal_agent_team\test_e2e_blackboard.py -q
+    & "backend\.venv\Scripts\python.exe" -m pytest legal_agent_team\test_blackboard.py legal_agent_team\test_e2e_blackboard.py -q
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     & "$PSScriptRoot\smoke.ps1"
