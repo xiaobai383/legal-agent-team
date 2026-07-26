@@ -6,6 +6,9 @@ try {
     & "backend\.venv\Scripts\python.exe" -m pytest backend\tests -q
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+    & "$PSScriptRoot\test-db.ps1"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
     Push-Location frontend
     try {
         npm test

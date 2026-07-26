@@ -1,4 +1,5 @@
 from functools import lru_cache
+from uuid import UUID
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -8,6 +9,9 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
     environment: str = "development"
     git_sha: str = "unknown"
+    database_url: str | None = None
+    migration_database_url: str | None = None
+    default_tenant_id: UUID = UUID("00000000-0000-0000-0000-000000000001")
 
     model_config = SettingsConfigDict(
         env_prefix="LEGAL_ASSISTANT_",

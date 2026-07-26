@@ -1,4 +1,38 @@
 services:
+  db:
+    image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+    environment:
+      POSTGRES_DB: ${LEGAL_ASSISTANT_POSTGRES_DB:-legal_assistant}
+      POSTGRES_USER: legal_owner
+      POSTGRES_PASSWORD: ${LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD}
+      LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD: ${LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD}
+    volumes:
+      - legal_assistant_postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init/001-create-app-role.sh:/docker-entrypoint-initdb.d/001-create-app-role.sh:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U legal_owner -d "$${POSTGRES_DB}"
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  migrate:
+    build:
+      context: ./backend
+    command:
+      - alembic
+      - upgrade
+      - head
+    environment:
+      LEGAL_ASSISTANT_MIGRATION_DATABASE_URL: postgresql+psycopg://legal_owner:${LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD}@db:5432/${LEGAL_ASSISTANT_POSTGRES_DB:-legal_assistant}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
   api:
     build:
       context: ./backend
@@ -7,6 +41,11 @@ services:
       LEGAL_ASSISTANT_APP_VERSION: ${LEGAL_ASSISTANT_APP_VERSION:-0.1.0}
       LEGAL_ASSISTANT_ENVIRONMENT: ${LEGAL_ASSISTANT_ENVIRONMENT:-development}
       LEGAL_ASSISTANT_GIT_SHA: ${LEGAL_ASSISTANT_GIT_SHA:-unknown}
+      LEGAL_ASSISTANT_DATABASE_URL: postgresql+psycopg://legal_app:${LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD}@db:5432/${LEGAL_ASSISTANT_POSTGRES_DB:-legal_assistant}
+      LEGAL_ASSISTANT_DEFAULT_TENANT_ID: ${LEGAL_ASSISTANT_DEFAULT_TENANT_ID:-00000000-0000-0000-0000-000000000001}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test:
         - CMD
@@ -29,3 +68,6 @@ services:
     ports:
       - "127.0.0.1:${LEGAL_ASSISTANT_HTTP_PORT:-8080}:8080"
     restart: unless-stopped
+
+volumes:
+  legal_assistant_postgres_data:

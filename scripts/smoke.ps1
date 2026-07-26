@@ -2,6 +2,8 @@ $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $projectName = "legal-assistant-smoke-$PID"
 $previousPort = $env:LEGAL_ASSISTANT_HTTP_PORT
+$previousOwnerPassword = $env:LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD
+$previousAppPassword = $env:LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD
 
 $listener = [System.Net.Sockets.TcpListener]::new(
     [System.Net.IPAddress]::Loopback,
@@ -11,6 +13,8 @@ $listener.Start()
 $smokePort = $listener.LocalEndpoint.Port
 $listener.Stop()
 $env:LEGAL_ASSISTANT_HTTP_PORT = "$smokePort"
+$env:LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD = [guid]::NewGuid().ToString("N")
+$env:LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD = [guid]::NewGuid().ToString("N")
 
 Push-Location $projectRoot
 try {
@@ -62,12 +66,24 @@ try {
     Write-Output "Compose smoke test passed on $baseUrl."
 }
 finally {
-    docker compose --project-name $projectName down --remove-orphans --rmi local
+    docker compose --project-name $projectName down --volumes --remove-orphans --rmi local
     if ($null -eq $previousPort) {
         Remove-Item Env:LEGAL_ASSISTANT_HTTP_PORT -ErrorAction SilentlyContinue
     }
     else {
         $env:LEGAL_ASSISTANT_HTTP_PORT = $previousPort
+    }
+    if ($null -eq $previousOwnerPassword) {
+        Remove-Item Env:LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD = $previousOwnerPassword
+    }
+    if ($null -eq $previousAppPassword) {
+        Remove-Item Env:LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD = $previousAppPassword
     }
     Pop-Location
 }

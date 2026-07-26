@@ -8,8 +8,11 @@ version = "0.1.0"
 description = "Enterprise-ready legal assistant API"
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.16,<2.0",
     "fastapi>=0.115,<1.0",
+    "psycopg[binary,pool]>=3.2,<4.0",
     "pydantic-settings>=2.7,<3.0",
+    "SQLAlchemy>=2.0,<3.0",
     "uvicorn[standard]>=0.34,<1.0",
 ]
 

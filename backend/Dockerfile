@@ -18,6 +18,8 @@ RUN set -eu; \
         echo "pip install failed; retrying with a clean download." >&2; \
         sleep 5; \
     done
+COPY alembic.ini ./
+COPY migrations ./migrations
 COPY app ./app
 
 EXPOSE 8000
