@@ -2,6 +2,7 @@ from pathlib import Path
 
 from app.config import Settings
 from app.db.models import LoginRateLimit, RefreshToken
+from app.main import create_app
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -72,3 +73,19 @@ def test_bootstrap_runs_separately_from_runtime_api():
     api_block = compose.split("  api:", 1)[1].split("  web:", 1)[0]
     assert "MIGRATION_DATABASE_URL" not in api_block
     assert "bootstrap:\n        condition: service_completed_successfully" in api_block
+
+
+def test_auth_routes_are_exposed_without_bearer_token_responses():
+    schema = create_app().openapi()
+
+    assert set(schema["paths"]) >= {
+        "/api/v1/auth/login",
+        "/api/v1/auth/refresh",
+        "/api/v1/auth/logout",
+        "/api/v1/auth/me",
+    }
+    login = schema["paths"]["/api/v1/auth/login"]["post"]
+    response_schema = login["responses"]["200"]["content"][
+        "application/json"
+    ]["schema"]
+    assert "token" not in str(response_schema).casefold()

@@ -28,6 +28,41 @@ def upgrade() -> None:
     )
     op.alter_column("refresh_tokens", "csrf_hash", server_default=None)
 
+    op.drop_constraint(
+        "fk_audit_events_tenant_id_users",
+        "audit_events",
+        type_="foreignkey",
+    )
+    op.alter_column("audit_events", "user_id", nullable=True)
+    op.create_foreign_key(
+        "fk_audit_events_tenant_id_users",
+        "audit_events",
+        "users",
+        ["tenant_id", "user_id"],
+        ["tenant_id", "id"],
+        ondelete="CASCADE",
+    )
+    op.execute(sa.text("DROP POLICY audit_events_isolation ON audit_events"))
+    tenant = "NULLIF(current_setting('app.tenant_id', true), '')::uuid"
+    user = "NULLIF(current_setting('app.user_id', true), '')::uuid"
+    authenticated = f"tenant_id = {tenant} AND user_id = {user}"
+    anonymous_login = (
+        f"tenant_id = {tenant} AND user_id IS NULL AND {user} IS NULL "
+        "AND event_type = 'auth.login_failed'"
+    )
+    op.execute(
+        sa.text(
+            "CREATE POLICY audit_events_authenticated ON audit_events "
+            f"USING ({authenticated}) WITH CHECK ({authenticated})"
+        )
+    )
+    op.execute(
+        sa.text(
+            "CREATE POLICY audit_events_login_failure ON audit_events "
+            f"FOR INSERT WITH CHECK ({anonymous_login})"
+        )
+    )
+
     op.create_table(
         "login_rate_limits",
         sa.Column("key_hash", sa.String(length=64), nullable=False),
@@ -62,4 +97,19 @@ def downgrade() -> None:
         table_name="login_rate_limits",
     )
     op.drop_table("login_rate_limits")
+    op.execute(sa.text("ALTER TABLE audit_events NO FORCE ROW LEVEL SECURITY"))
+    op.execute(sa.text("DELETE FROM audit_events WHERE user_id IS NULL"))
+    op.execute(sa.text("DROP POLICY audit_events_login_failure ON audit_events"))
+    op.execute(sa.text("DROP POLICY audit_events_authenticated ON audit_events"))
+    op.alter_column("audit_events", "user_id", nullable=False)
+    tenant = "NULLIF(current_setting('app.tenant_id', true), '')::uuid"
+    user = "NULLIF(current_setting('app.user_id', true), '')::uuid"
+    predicate = f"tenant_id = {tenant} AND user_id = {user}"
+    op.execute(
+        sa.text(
+            "CREATE POLICY audit_events_isolation ON audit_events "
+            f"USING ({predicate}) WITH CHECK ({predicate})"
+        )
+    )
+    op.execute(sa.text("ALTER TABLE audit_events FORCE ROW LEVEL SECURITY"))
     op.drop_column("refresh_tokens", "csrf_hash")

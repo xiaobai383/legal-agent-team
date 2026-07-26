@@ -137,6 +137,58 @@ def test_auth_migration_adds_hashed_security_state_and_runtime_grants(
             ) is True
 
 
+@pytest.mark.skipif(
+    not APP_DATABASE_URL,
+    reason="Set LEGAL_ASSISTANT_TEST_DATABASE_URL to run anonymous audit tests.",
+)
+def test_anonymous_login_failure_audit_policy_is_insert_only(migrated_database):
+    tenant_id = uuid4()
+    with migrated_database.begin() as connection:
+        connection.execute(
+            text("INSERT INTO tenants (id, name) VALUES (:id, :name)"),
+            {"id": tenant_id, "name": f"Anonymous audit {tenant_id}"},
+        )
+        policies = connection.execute(
+            text(
+                "SELECT policyname, cmd, qual, with_check FROM pg_policies "
+                "WHERE tablename = 'audit_events' ORDER BY policyname"
+            )
+        ).mappings().all()
+    assert [policy["policyname"] for policy in policies] == [
+        "audit_events_authenticated",
+        "audit_events_login_failure",
+    ]
+    assert policies[1]["cmd"] == "INSERT"
+    assert policies[1]["qual"] is None
+    assert "auth.login_failed" in policies[1]["with_check"]
+
+    with _runtime_session_factory() as session_factory:
+        with database_transaction(session_factory, tenant_id) as session:
+            tenant_setting, user_setting, predicate = session.execute(
+                text(
+                    "SELECT current_setting('app.tenant_id', true), "
+                    "current_setting('app.user_id', true), "
+                    "CAST(:tenant_id AS uuid) = NULLIF(current_setting('app.tenant_id', true), '')::uuid "
+                    "AND NULLIF(current_setting('app.user_id', true), '')::uuid IS NULL"
+                ),
+                {"tenant_id": str(tenant_id)},
+            ).one()
+            assert (tenant_setting, user_setting, predicate) == (str(tenant_id), "", True)
+            session.execute(
+                text(
+                    "INSERT INTO audit_events "
+                    "(tenant_id, user_id, event_type, event_data) "
+                    "VALUES (:tenant_id, NULL, 'auth.login_failed', "
+                    "CAST(:event_data AS jsonb))"
+                ),
+                {"tenant_id": tenant_id, "event_data": '{"reason":"unknown_user"}'},
+            )
+
+    with _runtime_session_factory() as session_factory:
+        with database_transaction(session_factory, tenant_id) as session:
+            assert session.scalar(select(AuditEvent.id)) is None
+
+
 def test_bootstrap_admin_is_idempotent_and_does_not_rotate_existing_password(
     migrated_database,
 ):

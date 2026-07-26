@@ -46,7 +46,10 @@ try {
     $env:LEGAL_ASSISTANT_TEST_MIGRATION_DATABASE_URL = "postgresql+psycopg://legal_owner:$ownerPassword@127.0.0.1:$postgresPort/legal_assistant_test"
     $env:LEGAL_ASSISTANT_TEST_DATABASE_URL = "postgresql+psycopg://legal_app:$appPassword@127.0.0.1:$postgresPort/legal_assistant_test"
 
-    & "backend\.venv\Scripts\python.exe" -m pytest backend\tests\test_database_integration.py -q
+    & "backend\.venv\Scripts\python.exe" -m pytest `
+        backend\tests\test_database_integration.py `
+        backend\tests\test_auth_api_integration.py `
+        -q
     if ($LASTEXITCODE -ne 0) { throw "PostgreSQL integration tests failed with exit code $LASTEXITCODE." }
 }
 catch {

@@ -190,7 +190,7 @@ class AuditEvent(_UUIDTimestampModel):
         ForeignKey("tenants.id", ondelete="CASCADE"),
         nullable=False,
     )
-    user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    user_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     event_type: Mapped[str] = mapped_column(String(100), nullable=False)
     event_data: Mapped[dict[str, object]] = mapped_column(
         JSONB,
