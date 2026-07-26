@@ -49,6 +49,25 @@ services:
         condition: service_completed_successfully
     restart: "no"
 
+  bootstrap:
+    build:
+      context: ./backend
+    command:
+      - python
+      - -m
+      - app.bootstrap
+    environment:
+      LEGAL_ASSISTANT_MIGRATION_DATABASE_URL: postgresql+psycopg://legal_owner:${LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD}@db:5432/${LEGAL_ASSISTANT_POSTGRES_DB:-legal_assistant}
+      LEGAL_ASSISTANT_DEFAULT_TENANT_ID: ${LEGAL_ASSISTANT_DEFAULT_TENANT_ID:-00000000-0000-0000-0000-000000000001}
+      LEGAL_ASSISTANT_BOOTSTRAP_TENANT_NAME: ${LEGAL_ASSISTANT_BOOTSTRAP_TENANT_NAME:-Default Tenant}
+      LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_EMAIL: ${LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_EMAIL:-admin@example.com}
+      LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_PASSWORD: ${LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_PASSWORD:?set LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_PASSWORD}
+      LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_DISPLAY_NAME: ${LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_DISPLAY_NAME:-Administrator}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
   api:
     build:
       context: ./backend
@@ -59,8 +78,10 @@ services:
       LEGAL_ASSISTANT_GIT_SHA: ${LEGAL_ASSISTANT_GIT_SHA:-unknown}
       LEGAL_ASSISTANT_DATABASE_URL: postgresql+psycopg://legal_app:${LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD}@db:5432/${LEGAL_ASSISTANT_POSTGRES_DB:-legal_assistant}
       LEGAL_ASSISTANT_DEFAULT_TENANT_ID: ${LEGAL_ASSISTANT_DEFAULT_TENANT_ID:-00000000-0000-0000-0000-000000000001}
+      LEGAL_ASSISTANT_JWT_SECRET: ${LEGAL_ASSISTANT_JWT_SECRET:?set LEGAL_ASSISTANT_JWT_SECRET}
+      LEGAL_ASSISTANT_COOKIE_SECURE: ${LEGAL_ASSISTANT_COOKIE_SECURE:-false}
     depends_on:
-      migrate:
+      bootstrap:
         condition: service_completed_successfully
     healthcheck:
       test:

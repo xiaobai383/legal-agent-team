@@ -10,7 +10,18 @@ from alembic.config import Config
 from sqlalchemy import create_engine, delete, insert, inspect, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from app.db.models import AuditEvent, Message, RefreshToken, Session, Tenant, User
+from app.auth.security import verify_password
+from app.bootstrap import bootstrap_admin
+from app.config import Settings
+from app.db.models import (
+    AuditEvent,
+    LoginRateLimit,
+    Message,
+    RefreshToken,
+    Session,
+    Tenant,
+    User,
+)
 from app.db.session import (
     create_database_engine,
     create_session_factory,
@@ -97,6 +108,73 @@ def test_migrations_upgrade_head_and_downgrade_base():
 
 def test_migration_matches_sqlalchemy_model_metadata(migrated_database):
     command.check(_alembic_config())
+
+
+def test_auth_migration_adds_hashed_security_state_and_runtime_grants(
+    migrated_database,
+):
+    inspector = inspect(migrated_database)
+    refresh_columns = {
+        column["name"]: column for column in inspector.get_columns("refresh_tokens")
+    }
+
+    assert "login_rate_limits" in inspector.get_table_names()
+    assert refresh_columns["csrf_hash"]["nullable"] is False
+    assert set(LoginRateLimit.__table__.columns.keys()) >= {
+        "key_hash",
+        "window_started_at",
+        "attempt_count",
+        "blocked_until",
+    }
+    with migrated_database.connect() as connection:
+        for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+            assert connection.scalar(
+                text(
+                    "SELECT has_table_privilege("
+                    "'legal_app', 'login_rate_limits', :privilege)"
+                ),
+                {"privilege": privilege},
+            ) is True
+
+
+def test_bootstrap_admin_is_idempotent_and_does_not_rotate_existing_password(
+    migrated_database,
+):
+    tenant_id = uuid4()
+    first = Settings(
+        migration_database_url=MIGRATION_DATABASE_URL,
+        default_tenant_id=tenant_id,
+        bootstrap_tenant_name=f"Bootstrap {tenant_id}",
+        bootstrap_admin_email=" ADMIN@Example.COM ",
+        bootstrap_admin_password="first-bootstrap-password",
+        bootstrap_admin_display_name="Initial Admin",
+    )
+    second = Settings(
+        migration_database_url=MIGRATION_DATABASE_URL,
+        default_tenant_id=tenant_id,
+        bootstrap_tenant_name=f"Bootstrap {tenant_id}",
+        bootstrap_admin_email="admin@example.com",
+        bootstrap_admin_password="different-password",
+        bootstrap_admin_display_name="Changed Name",
+    )
+
+    created = bootstrap_admin(first)
+    reused = bootstrap_admin(second)
+
+    assert created.tenant_created is True
+    assert created.user_created is True
+    assert reused == type(reused)(tenant_id, created.user_id, False, False)
+    with migrated_database.connect() as connection:
+        row = connection.execute(
+            text(
+                "SELECT email, password_hash, display_name FROM users WHERE id = :id"
+            ),
+            {"id": created.user_id},
+        ).one()
+    assert row.email == "admin@example.com"
+    assert verify_password(row.password_hash, "first-bootstrap-password") is True
+    assert verify_password(row.password_hash, "different-password") is False
+    assert row.display_name == "Initial Admin"
 
 
 def test_runtime_role_is_non_owner_and_all_tenant_tables_force_rls(
@@ -314,8 +392,8 @@ def test_sessions_and_messages_do_not_cross_tenant_or_user_boundaries(
         connection.execute(
             text(
                 "INSERT INTO refresh_tokens "
-                "(tenant_id, user_id, token_hash, family_id, expires_at) "
-                "VALUES (:tenant_id, :user_id, :token_hash, :family_id, "
+                "(tenant_id, user_id, token_hash, csrf_hash, family_id, expires_at) "
+                "VALUES (:tenant_id, :user_id, :token_hash, :csrf_hash, :family_id, "
                 "now() + interval '1 day')"
             ),
             [
@@ -323,18 +401,21 @@ def test_sessions_and_messages_do_not_cross_tenant_or_user_boundaries(
                     "tenant_id": tenant_one,
                     "user_id": user_one,
                     "token_hash": "token-hash-one",
+                    "csrf_hash": "1" * 64,
                     "family_id": uuid4(),
                 },
                 {
                     "tenant_id": tenant_one,
                     "user_id": user_two,
                     "token_hash": "token-hash-two",
+                    "csrf_hash": "2" * 64,
                     "family_id": uuid4(),
                 },
                 {
                     "tenant_id": tenant_two,
                     "user_id": user_three,
                     "token_hash": "token-hash-three",
+                    "csrf_hash": "3" * 64,
                     "family_id": uuid4(),
                 },
             ],
@@ -417,11 +498,16 @@ def test_duplicate_constraints_and_tenant_cascade_are_enforced(migrated_database
         connection.execute(
             text(
                 "INSERT INTO refresh_tokens "
-                "(tenant_id, user_id, token_hash, family_id, expires_at) "
-                "VALUES (:tenant_id, :user_id, 'cascade-token-hash', :family_id, "
+                "(tenant_id, user_id, token_hash, csrf_hash, family_id, expires_at) "
+                "VALUES (:tenant_id, :user_id, 'cascade-token-hash', :csrf_hash, :family_id, "
                 "now() + interval '1 day')"
             ),
-            {"tenant_id": tenant_id, "user_id": user_id, "family_id": uuid4()},
+            {
+                "tenant_id": tenant_id,
+                "user_id": user_id,
+                "csrf_hash": "4" * 64,
+                "family_id": uuid4(),
+            },
         )
         connection.execute(
             text(
@@ -727,8 +813,8 @@ def rls_write_records(migrated_database):
         connection.execute(
             text(
                 "INSERT INTO refresh_tokens "
-                "(id, tenant_id, user_id, token_hash, family_id, expires_at) "
-                "VALUES (:id, :tenant_id, :user_id, :token_hash, :family_id, "
+                "(id, tenant_id, user_id, token_hash, csrf_hash, family_id, expires_at) "
+                "VALUES (:id, :tenant_id, :user_id, :token_hash, :csrf_hash, :family_id, "
                 "now() + interval '1 day')"
             ),
             [
@@ -737,6 +823,7 @@ def rls_write_records(migrated_database):
                     "tenant_id": records["tenant_one"],
                     "user_id": records["user_one"],
                     "token_hash": "write-token-one",
+                    "csrf_hash": "5" * 64,
                     "family_id": uuid4(),
                 },
                 {
@@ -744,6 +831,7 @@ def rls_write_records(migrated_database):
                     "tenant_id": records["tenant_one"],
                     "user_id": records["user_sibling"],
                     "token_hash": "write-token-sibling",
+                    "csrf_hash": "6" * 64,
                     "family_id": uuid4(),
                 },
                 {
@@ -751,6 +839,7 @@ def rls_write_records(migrated_database):
                     "tenant_id": records["tenant_two"],
                     "user_id": records["user_two"],
                     "token_hash": "write-token-two",
+                    "csrf_hash": "7" * 64,
                     "family_id": uuid4(),
                 },
             ],
@@ -821,6 +910,7 @@ def test_runtime_role_rejects_cross_identity_inserts(rls_write_records):
             tenant_id=records["tenant_one"],
             user_id=records["user_sibling"],
             token_hash="blocked-sibling-token",
+            csrf_hash="8" * 64,
             family_id=uuid4(),
             expires_at=text("now() + interval '1 day'"),
         ),
@@ -828,6 +918,7 @@ def test_runtime_role_rejects_cross_identity_inserts(rls_write_records):
             tenant_id=records["tenant_two"],
             user_id=records["user_two"],
             token_hash="blocked-token",
+            csrf_hash="9" * 64,
             family_id=uuid4(),
             expires_at=text("now() + interval '1 day'"),
         ),
@@ -990,6 +1081,7 @@ def test_runtime_role_can_insert_update_and_delete_own_rows(rls_write_records):
                     tenant_id=records["tenant_one"],
                     user_id=records["user_one"],
                     token_hash=f"own-{own_refresh.hex}",
+                    csrf_hash="a" * 64,
                     family_id=uuid4(),
                     expires_at=text("now() + interval '1 day'"),
                 ).returning(RefreshToken.id)

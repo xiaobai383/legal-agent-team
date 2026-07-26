@@ -5,6 +5,8 @@ $previousPort = $env:LEGAL_ASSISTANT_HTTP_PORT
 $previousBootstrapPassword = $env:LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD
 $previousOwnerPassword = $env:LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD
 $previousAppPassword = $env:LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD
+$previousJwtSecret = $env:LEGAL_ASSISTANT_JWT_SECRET
+$previousAdminPassword = $env:LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_PASSWORD
 
 $listener = [System.Net.Sockets.TcpListener]::new(
     [System.Net.IPAddress]::Loopback,
@@ -17,6 +19,8 @@ $env:LEGAL_ASSISTANT_HTTP_PORT = "$smokePort"
 $env:LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD = [guid]::NewGuid().ToString("N")
 $env:LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD = [guid]::NewGuid().ToString("N")
 $env:LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD = [guid]::NewGuid().ToString("N")
+$env:LEGAL_ASSISTANT_JWT_SECRET = ([guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N"))
+$env:LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_PASSWORD = [guid]::NewGuid().ToString("N")
 $primaryError = $null
 $cleanupExitCode = 0
 $cleanupError = $null
@@ -105,6 +109,18 @@ finally {
     }
     else {
         $env:LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD = $previousAppPassword
+    }
+    if ($null -eq $previousJwtSecret) {
+        Remove-Item Env:LEGAL_ASSISTANT_JWT_SECRET -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:LEGAL_ASSISTANT_JWT_SECRET = $previousJwtSecret
+    }
+    if ($null -eq $previousAdminPassword) {
+        Remove-Item Env:LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_PASSWORD -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_PASSWORD = $previousAdminPassword
     }
     Pop-Location
 }

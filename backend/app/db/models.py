@@ -167,6 +167,7 @@ class RefreshToken(_UUIDTimestampModel):
     )
     user_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     token_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    csrf_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     family_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -195,4 +196,25 @@ class AuditEvent(_UUIDTimestampModel):
         JSONB,
         nullable=False,
         server_default=text("'{}'::jsonb"),
+    )
+
+
+class LoginRateLimit(Base):
+    __tablename__ = "login_rate_limits"
+    __table_args__ = (
+        CheckConstraint("attempt_count >= 0", name="ck_login_rate_limit_attempts"),
+        Index("ix_login_rate_limits_blocked_until", "blocked_until"),
+    )
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    window_started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
     )

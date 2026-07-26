@@ -69,6 +69,7 @@ def test_model_metadata_declares_the_database_boundary():
         "messages",
         "refresh_tokens",
         "audit_events",
+        "login_rate_limits",
     }
 
 
@@ -155,6 +156,7 @@ def test_compose_separates_migration_owner_from_runtime_role():
 
     coordinator = services["roles"]
     migration = services["migrate"]
+    bootstrap = services["bootstrap"]
     api = services["api"]
     assert coordinator["depends_on"]["db"]["condition"] == "service_healthy"
     assert coordinator["restart"] == "no"
@@ -166,7 +168,11 @@ def test_compose_separates_migration_owner_from_runtime_role():
     ]
     assert "legal_app" in api["environment"]["LEGAL_ASSISTANT_DATABASE_URL"]
     assert migration["depends_on"]["roles"]["condition"] == "service_completed_successfully"
-    assert api["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
+    assert bootstrap["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
+    assert "legal_owner" in bootstrap["environment"][
+        "LEGAL_ASSISTANT_MIGRATION_DATABASE_URL"
+    ]
+    assert api["depends_on"]["bootstrap"]["condition"] == "service_completed_successfully"
     api_environment = " ".join(str(value) for value in api["environment"].values())
     assert "BOOTSTRAP_PASSWORD" not in api_environment
     assert "OWNER_PASSWORD" not in api_environment
