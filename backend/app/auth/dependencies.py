@@ -2,12 +2,28 @@
 
 from dataclasses import dataclass
 import hmac
+from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Security
+from fastapi.security import APIKeyCookie, APIKeyHeader
 
 from app.auth.security import decode_access_token, verify_csrf
 from app.auth.service import AuthService, UserIdentity
 from app.config import Settings
+
+
+access_cookie_scheme = APIKeyCookie(
+    name="legal_access", scheme_name="AccessCookie", auto_error=False
+)
+refresh_cookie_scheme = APIKeyCookie(
+    name="legal_refresh", scheme_name="RefreshCookie", auto_error=False
+)
+csrf_cookie_scheme = APIKeyCookie(
+    name="legal_csrf", scheme_name="CsrfCookie", auto_error=False
+)
+csrf_header_scheme = APIKeyHeader(
+    name="X-CSRF-Token", scheme_name="CsrfHeader", auto_error=False
+)
 
 
 def get_auth_service(request: Request) -> AuthService:
@@ -18,7 +34,12 @@ def get_auth_service(request: Request) -> AuthService:
     return AuthService(settings, factory)
 
 
-def require_identity(request: Request) -> UserIdentity:
+def require_identity(
+    request: Request,
+    documented_access_cookie: Annotated[
+        str | None, Security(access_cookie_scheme)
+    ] = None,
+) -> UserIdentity:
     settings: Settings = request.app.state.settings
     token = request.cookies.get(settings.access_cookie_name)
     if not token:
@@ -43,7 +64,10 @@ def require_identity(request: Request) -> UserIdentity:
 def require_csrf_identity(
     request: Request,
     identity: UserIdentity = Depends(require_identity),
-    csrf_header: str | None = Header(default=None, alias="X-CSRF-Token"),
+    documented_csrf_cookie: Annotated[
+        str | None, Security(csrf_cookie_scheme)
+    ] = None,
+    csrf_header: Annotated[str | None, Security(csrf_header_scheme)] = None,
 ) -> UserIdentity:
     settings: Settings = request.app.state.settings
     cookie_value = request.cookies.get(settings.csrf_cookie_name)

@@ -1,10 +1,67 @@
 from fastapi import FastAPI
+from fastapi.openapi.utils import get_openapi
 
 from app.auth.router import router as auth_router
 from app.config import Settings, get_settings
 from app.db.session import create_database_engine, create_session_factory
 from app.sessions.router import router as sessions_router
 from app.system import router as system_router
+
+
+def _openapi_with_auth_contract(application: FastAPI) -> dict:
+    if application.openapi_schema:
+        return application.openapi_schema
+    schema = get_openapi(
+        title=application.title,
+        version=application.version,
+        routes=application.routes,
+    )
+    security_schemes = schema.get("components", {}).get("securitySchemes", {})
+    if "AccessCookie" in security_schemes:
+        security_schemes["AccessCookie"]["name"] = (
+            application.state.settings.access_cookie_name
+        )
+    if "RefreshCookie" in security_schemes:
+        security_schemes["RefreshCookie"]["name"] = (
+            application.state.settings.refresh_cookie_name
+        )
+    if "CsrfCookie" in security_schemes:
+        security_schemes["CsrfCookie"]["name"] = (
+            application.state.settings.csrf_cookie_name
+        )
+    paths = schema["paths"]
+    for path, methods in paths.items():
+        for operation in methods.values():
+            if not isinstance(operation, dict):
+                continue
+            operation.pop("security", None)
+        if path == "/api/v1/auth/login":
+            continue
+        if path == "/api/v1/auth/refresh":
+            methods["post"]["security"] = [
+                {"RefreshCookie": [], "CsrfCookie": [], "CsrfHeader": []}
+            ]
+        elif path == "/api/v1/auth/logout":
+            methods["post"]["security"] = [
+                {"AccessCookie": [], "CsrfCookie": [], "CsrfHeader": []}
+            ]
+        elif path == "/api/v1/auth/me" or path.endswith("/messages"):
+            for operation in methods.values():
+                if isinstance(operation, dict):
+                    operation["security"] = [{"AccessCookie": []}]
+        elif path == "/api/v1/sessions":
+            methods["get"]["security"] = [{"AccessCookie": []}]
+            methods["post"]["security"] = [
+                {"AccessCookie": [], "CsrfCookie": [], "CsrfHeader": []}
+            ]
+        elif path.startswith("/api/v1/sessions/"):
+            for operation in methods.values():
+                if isinstance(operation, dict):
+                    operation["security"] = [
+                        {"AccessCookie": [], "CsrfCookie": [], "CsrfHeader": []}
+                    ]
+    application.openapi_schema = schema
+    return schema
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -26,6 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(system_router)
     application.include_router(auth_router)
     application.include_router(sessions_router)
+    application.openapi = lambda: _openapi_with_auth_contract(application)  # type: ignore[method-assign]
     return application
 
 

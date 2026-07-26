@@ -242,6 +242,7 @@ def test_compose_smoke_uses_ephemeral_database_credentials_and_volume():
 
 def test_compose_smoke_exercises_cookie_auth_csrf_and_session_persistence():
     smoke_script = (PROJECT_ROOT / "scripts" / "smoke.ps1").read_text(encoding="utf-8")
+    caddyfile = (PROJECT_ROOT / "infra" / "Caddyfile").read_text(encoding="utf-8")
 
     assert "LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_EMAIL" in smoke_script
     assert "@example.com" in smoke_script
@@ -260,6 +261,12 @@ def test_compose_smoke_exercises_cookie_auth_csrf_and_session_persistence():
     assert "$accessToken" not in smoke_script
     assert "$refreshToken" not in smoke_script
     assert "$authCookies" not in smoke_script
+    assert "$accessCookie" in smoke_script
+    assert "$refreshCookie" in smoke_script
+    assert "$runtimeLogs.Contains($accessCookie.Value)" in smoke_script
+    assert "$runtimeLogs.Contains($refreshCookie.Value)" in smoke_script
+    assert "$runtimeLogs.Contains($csrfValue)" in smoke_script
+    assert "log {" not in caddyfile
 
 
 def test_database_cleanup_scripts_preserve_primary_failures_and_report_cleanup_failures():

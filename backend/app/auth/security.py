@@ -127,4 +127,3 @@ def verify_csrf(cookie_value: str | None, header_value: str | None) -> bool:
     if not cookie_value or not header_value:
         return False
     return hmac.compare_digest(cookie_value, header_value)
-

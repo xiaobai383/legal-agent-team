@@ -90,6 +90,56 @@ def test_login_sets_hardened_cookies_and_me_uses_database_identity(auth_settings
     asyncio.run(scenario())
 
 
+def test_configured_cookie_names_work_for_login_refresh_and_logout(auth_settings):
+    async def scenario():
+        settings = auth_settings.model_copy(
+            update={
+                "access_cookie_name": "custom_access",
+                "refresh_cookie_name": "custom_refresh",
+                "csrf_cookie_name": "custom_csrf",
+            }
+        )
+        app = create_app(settings)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            login = await _login(client)
+            assert login.status_code == 200
+            assert client.cookies["custom_access"]
+            assert client.cookies["custom_refresh"]
+            csrf_token = client.cookies["custom_csrf"]
+            client.cookies.set(
+                "legal_access", "stale-access", domain="testserver.local", path="/"
+            )
+            client.cookies.set(
+                "legal_refresh",
+                "stale-refresh",
+                domain="testserver.local",
+                path="/api/v1/auth",
+            )
+            client.cookies.set(
+                "legal_csrf", "stale-csrf", domain="testserver.local", path="/"
+            )
+
+            assert (await client.get("/api/v1/auth/me")).status_code == 200
+            assert (
+                await client.post(
+                    "/api/v1/auth/refresh",
+                    headers={"X-CSRF-Token": csrf_token},
+                )
+            ).status_code == 200
+
+            csrf_token = client.cookies["custom_csrf"]
+            assert (
+                await client.post(
+                    "/api/v1/auth/logout",
+                    headers={"X-CSRF-Token": csrf_token},
+                )
+            ).status_code == 204
+        app.state.database_engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_login_failures_are_uniform_rate_limited_and_redacted_in_audit(auth_settings):
     async def scenario():
         app = create_app(auth_settings)
@@ -234,9 +284,11 @@ def test_concurrent_failed_logins_update_one_atomic_rate_limit(auth_settings):
             base_url="http://testserver",
         ) as client:
             responses = await asyncio.gather(
-                *[_login(client, "concurrent-wrong") for _ in range(7)]
+                *[_login(client, "concurrent-wrong") for _ in range(20)]
             )
-            assert all(response.status_code in {401, 429} for response in responses)
+            statuses = [response.status_code for response in responses]
+            assert statuses.count(401) == auth_settings.login_max_failures
+            assert statuses.count(429) == 20 - auth_settings.login_max_failures
             blocked = await _login(client)
             assert blocked.status_code == 429
         app.state.database_engine.dispose()
@@ -249,5 +301,5 @@ def test_concurrent_failed_logins_update_one_atomic_rate_limit(auth_settings):
             text("SELECT attempt_count, blocked_until FROM login_rate_limits")
         ).one()
     engine.dispose()
-    assert row.attempt_count >= auth_settings.login_max_failures
+    assert row.attempt_count == auth_settings.login_max_failures + 1
     assert row.blocked_until is not None

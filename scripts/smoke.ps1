@@ -86,6 +86,12 @@ try {
             throw "Login did not set the expected authentication cookies."
         }
     }
+    $authCookieUri = [uri]"$baseUrl/api/v1/auth/refresh"
+    $accessCookie = $cookieContainer.GetCookies($authCookieUri)["legal_access"]
+    $refreshCookie = $cookieContainer.GetCookies($authCookieUri)["legal_refresh"]
+    if ($null -eq $accessCookie -or $null -eq $refreshCookie) {
+        throw "Login did not expose the expected access and refresh cookies."
+    }
 
     $currentUser = Invoke-RestMethod `
         -Uri "$baseUrl/api/v1/auth/me" `
@@ -118,6 +124,7 @@ try {
 
     $csrfCookie = $cookieContainer.GetCookies([uri]$baseUrl)["legal_csrf"]
     if ($null -eq $csrfCookie) { throw "The CSRF cookie is unavailable." }
+    $csrfValue = $csrfCookie.Value
     $csrfHeaders = @{ "X-CSRF-Token" = $csrfCookie.Value }
     $created = Invoke-RestMethod `
         -Uri "$baseUrl/api/v1/sessions" `
@@ -211,17 +218,35 @@ try {
         -Headers $csrfHeaders `
         -TimeoutSec 10 | Out-Null
 
-    $caddyLogs = (docker compose --project-name $projectName logs --no-color web) -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw "Caddy logs could not be read." }
-    if ($caddyLogs -notmatch 'http\.log\.access') {
-        throw "Caddy access logging is not enabled."
+    $runtimeLogs = (docker compose --project-name $projectName logs --no-color api web) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "Runtime logs could not be read." }
+    if ($runtimeLogs -notmatch 'GET /api/v1/health') {
+        throw "API access logging is not enabled."
     }
-    if (
-        $caddyLogs.Contains($adminEmail) -or
-        $caddyLogs.Contains($adminPassword) -or
-        $caddyLogs -match 'legal_access|legal_refresh|legal_csrf'
-    ) {
-        throw "Caddy logs exposed authentication credentials."
+    $leakedCredentialTypes = @()
+    if ($runtimeLogs.Contains($adminEmail)) { $leakedCredentialTypes += "email" }
+    if ($runtimeLogs.Contains($adminPassword)) { $leakedCredentialTypes += "password" }
+    if ($runtimeLogs.Contains($accessCookie.Value)) { $leakedCredentialTypes += "access-token" }
+    if ($runtimeLogs.Contains($refreshCookie.Value)) { $leakedCredentialTypes += "refresh-token" }
+    if ($runtimeLogs.Contains($csrfValue)) {
+        $csrfLocations = @()
+        foreach ($line in ($runtimeLogs -split "`n" | Where-Object { $_.Contains($csrfValue) })) {
+            $source = (($_ -split "\|", 2)[0]).Trim()
+            $sanitized = $line.Replace($csrfValue, "<redacted>")
+            $field = "unknown-field"
+            $logger = "unknown-logger"
+            if ($sanitized -match '"([^"]+)"\s*:\s*\[?\s*"<redacted>"') {
+                $field = $Matches[1]
+            }
+            if ($sanitized -match '"logger"\s*:\s*"([^"]+)"') {
+                $logger = $Matches[1]
+            }
+            $csrfLocations += "$source`:$logger`:$field"
+        }
+        $leakedCredentialTypes += "csrf($((@($csrfLocations | Sort-Object -Unique)) -join '+'))"
+    }
+    if ($leakedCredentialTypes.Count -gt 0) {
+        throw "Runtime logs exposed credential types: $($leakedCredentialTypes -join ', ')."
     }
 
     Write-Output "Compose smoke test passed on $baseUrl."

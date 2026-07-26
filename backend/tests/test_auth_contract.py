@@ -89,3 +89,58 @@ def test_auth_routes_are_exposed_without_bearer_token_responses():
         "application/json"
     ]["schema"]
     assert "token" not in str(response_schema).casefold()
+
+
+def test_openapi_describes_cookie_authentication_and_csrf_as_one_required_boundary():
+    schema = create_app().openapi()
+    schemes = schema["components"]["securitySchemes"]
+
+    assert schemes["AccessCookie"] == {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "legal_access",
+    }
+    assert schemes["RefreshCookie"] == {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "legal_refresh",
+    }
+    assert schemes["CsrfCookie"] == {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "legal_csrf",
+    }
+    assert schemes["CsrfHeader"] == {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CSRF-Token",
+    }
+
+    assert "security" not in schema["paths"]["/api/v1/auth/login"]["post"]
+    assert schema["paths"]["/api/v1/auth/me"]["get"]["security"] == [
+        {"AccessCookie": []}
+    ]
+    assert schema["paths"]["/api/v1/auth/refresh"]["post"]["security"] == [
+        {"RefreshCookie": [], "CsrfCookie": [], "CsrfHeader": []}
+    ]
+    assert schema["paths"]["/api/v1/auth/logout"]["post"]["security"] == [
+        {"AccessCookie": [], "CsrfCookie": [], "CsrfHeader": []}
+    ]
+    assert schema["paths"]["/api/v1/sessions"]["post"]["security"] == [
+        {"AccessCookie": [], "CsrfCookie": [], "CsrfHeader": []}
+    ]
+
+
+def test_openapi_uses_configured_cookie_names():
+    schema = create_app(
+        Settings(
+            access_cookie_name="custom_access",
+            refresh_cookie_name="custom_refresh",
+            csrf_cookie_name="custom_csrf",
+        )
+    ).openapi()
+
+    schemes = schema["components"]["securitySchemes"]
+    assert schemes["AccessCookie"]["name"] == "custom_access"
+    assert schemes["RefreshCookie"]["name"] == "custom_refresh"
+    assert schemes["CsrfCookie"]["name"] == "custom_csrf"

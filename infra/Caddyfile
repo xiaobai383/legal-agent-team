@@ -1,9 +1,19 @@
+{
+    log default {
+        output stdout
+        format filter {
+            wrap json
+            fields {
+                request>headers>X-Csrf-Token delete
+                request>headers>Cookie delete
+                request>headers>Authorization delete
+            }
+        }
+    }
+}
+
 :8080 {
     encode zstd gzip
-    log {
-        output stdout
-        format json
-    }
 
     handle /api/* {
         reverse_proxy api:8000

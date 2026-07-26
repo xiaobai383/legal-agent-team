@@ -1,9 +1,14 @@
 """Cookie-based authentication API."""
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
 
 from app.auth.dependencies import (
+    csrf_cookie_scheme,
+    csrf_header_scheme,
     get_auth_service,
+    refresh_cookie_scheme,
     require_csrf_identity,
     require_identity,
 )
@@ -93,7 +98,13 @@ def login(
 def refresh(
     request: Request,
     response: Response,
-    csrf_header: str | None = Header(default=None, alias="X-CSRF-Token"),
+    csrf_header: Annotated[str | None, Security(csrf_header_scheme)] = None,
+    documented_refresh_cookie: Annotated[
+        str | None, Security(refresh_cookie_scheme)
+    ] = None,
+    documented_csrf_cookie: Annotated[
+        str | None, Security(csrf_cookie_scheme)
+    ] = None,
     service: AuthService = Depends(get_auth_service),
 ) -> AuthResponse:
     settings: Settings = request.app.state.settings
@@ -115,7 +126,7 @@ def logout(
     response: Response,
     identity: UserIdentity = Depends(require_csrf_identity),
     service: AuthService = Depends(get_auth_service),
-    csrf_header: str | None = Header(default=None, alias="X-CSRF-Token"),
+    csrf_header: Annotated[str | None, Security(csrf_header_scheme)] = None,
 ) -> Response:
     settings: Settings = request.app.state.settings
     try:

@@ -116,4 +116,3 @@ def test_csrf_requires_matching_nonempty_values():
     assert verify_csrf(token, token) is True
     assert verify_csrf(token, "wrong") is False
     assert verify_csrf("", "") is False
-

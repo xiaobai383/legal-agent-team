@@ -75,7 +75,7 @@ class AuthService:
         except ValueError:
             email = "invalid-email"
         rate_key = self._rate_limit_key(email, source)
-        self._raise_if_rate_limited(rate_key, current)
+        self._reserve_login_attempt(rate_key, current)
 
         user: User | None
         with database_transaction(
@@ -92,7 +92,6 @@ class AuthService:
         encoded = user.password_hash if user is not None else _DUMMY_PASSWORD_HASH
         password_matches = verify_password(encoded, password)
         if user is None or not user.is_active or not password_matches:
-            self._record_failed_attempt(rate_key, current)
             self._record_audit(
                 self.settings.default_tenant_id,
                 user.id if user is not None else None,
@@ -297,45 +296,51 @@ class AuthService:
         payload = f"{self.settings.default_tenant_id}:{email}:{source}".encode("utf-8")
         return hmac.new(secret, payload, hashlib.sha256).hexdigest()
 
-    def _raise_if_rate_limited(self, key_hash: str, current: datetime) -> None:
-        with self.session_factory() as session, session.begin():
-            blocked_until = session.scalar(
-                select(LoginRateLimit.blocked_until).where(
-                    LoginRateLimit.key_hash == key_hash
-                )
-            )
-        if blocked_until is not None and blocked_until > current:
-            raise AuthenticationError("rate_limited", 429)
-
-    def _record_failed_attempt(self, key_hash: str, current: datetime) -> None:
+    def _reserve_login_attempt(self, key_hash: str, current: datetime) -> None:
         window_cutoff = current - timedelta(minutes=self.settings.login_window_minutes)
-        blocked_until = current + timedelta(minutes=self.settings.login_block_minutes)
+        new_blocked_until = current + timedelta(
+            minutes=self.settings.login_block_minutes
+        )
         statement = text(
             "INSERT INTO login_rate_limits "
             "(key_hash, window_started_at, attempt_count, blocked_until, updated_at) "
             "VALUES (:key_hash, :current, 1, NULL, :current) "
             "ON CONFLICT (key_hash) DO UPDATE SET "
-            "window_started_at = CASE WHEN login_rate_limits.window_started_at <= :window_cutoff "
+            "window_started_at = CASE "
+            "WHEN login_rate_limits.blocked_until > :current "
+            "THEN login_rate_limits.window_started_at "
+            "WHEN login_rate_limits.blocked_until IS NOT NULL "
+            "OR login_rate_limits.window_started_at <= :window_cutoff "
             "THEN :current ELSE login_rate_limits.window_started_at END, "
-            "attempt_count = CASE WHEN login_rate_limits.window_started_at <= :window_cutoff "
-            "THEN 1 ELSE login_rate_limits.attempt_count + 1 END, "
+            "attempt_count = CASE "
+            "WHEN login_rate_limits.blocked_until > :current THEN :max_failures + 1 "
+            "WHEN login_rate_limits.blocked_until IS NOT NULL "
+            "OR login_rate_limits.window_started_at <= :window_cutoff THEN 1 "
+            "ELSE login_rate_limits.attempt_count + 1 END, "
             "blocked_until = CASE "
-            "WHEN login_rate_limits.window_started_at <= :window_cutoff THEN NULL "
-            "WHEN login_rate_limits.attempt_count + 1 >= :max_failures THEN :blocked_until "
-            "ELSE login_rate_limits.blocked_until END, "
-            "updated_at = :current"
+            "WHEN login_rate_limits.blocked_until > :current "
+            "THEN login_rate_limits.blocked_until "
+            "WHEN login_rate_limits.blocked_until IS NOT NULL "
+            "OR login_rate_limits.window_started_at <= :window_cutoff "
+            "THEN CASE WHEN :max_failures <= 1 THEN :new_blocked_until ELSE NULL END "
+            "WHEN login_rate_limits.attempt_count + 1 >= :max_failures "
+            "THEN :new_blocked_until ELSE NULL END, "
+            "updated_at = :current "
+            "RETURNING attempt_count"
         )
         with self.session_factory() as session, session.begin():
-            session.execute(
+            attempt_count = session.scalar(
                 statement,
                 {
                     "key_hash": key_hash,
                     "current": current,
                     "window_cutoff": window_cutoff,
                     "max_failures": self.settings.login_max_failures,
-                    "blocked_until": blocked_until,
+                    "new_blocked_until": new_blocked_until,
                 },
             )
+        if attempt_count is None or attempt_count > self.settings.login_max_failures:
+            raise AuthenticationError("rate_limited", 429)
 
     def _clear_rate_limit(self, key_hash: str) -> None:
         with self.session_factory() as session, session.begin():
