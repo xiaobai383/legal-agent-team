@@ -36,6 +36,7 @@ services:
     restart: "no"
 
   migrate:
+    image: ${LEGAL_ASSISTANT_API_IMAGE:-legal-assistant-api:local}
     build:
       context: ./backend
     command:
@@ -50,6 +51,7 @@ services:
     restart: "no"
 
   bootstrap:
+    image: ${LEGAL_ASSISTANT_API_IMAGE:-legal-assistant-api:local}
     build:
       context: ./backend
     command:
@@ -69,6 +71,7 @@ services:
     restart: "no"
 
   api:
+    image: ${LEGAL_ASSISTANT_API_IMAGE:-legal-assistant-api:local}
     build:
       context: ./backend
     environment:

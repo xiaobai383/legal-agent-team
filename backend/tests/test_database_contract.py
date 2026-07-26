@@ -158,6 +158,7 @@ def test_compose_separates_migration_owner_from_runtime_role():
     migration = services["migrate"]
     bootstrap = services["bootstrap"]
     api = services["api"]
+    assert migration["image"] == bootstrap["image"] == api["image"]
     assert coordinator["depends_on"]["db"]["condition"] == "service_healthy"
     assert coordinator["restart"] == "no"
     assert "LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD" in coordinator["environment"]
@@ -190,6 +191,14 @@ def test_compose_separates_migration_owner_from_runtime_role():
     dockerfile = (BACKEND_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY alembic.ini" in dockerfile
     assert "COPY migrations" in dockerfile
+
+
+def test_backend_build_reuses_verified_downloads_across_network_retries():
+    dockerfile = (BACKEND_ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+    assert "--mount=type=cache,target=/root/.cache/pip" in dockerfile
+    assert "--require-hashes" in dockerfile
+    assert "--no-cache-dir" not in dockerfile
 
 
 def test_postgresql_integration_test_runner_uses_disposable_real_database():
@@ -229,6 +238,28 @@ def test_compose_smoke_uses_ephemeral_database_credentials_and_volume():
     assert "LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD" in smoke_script
     assert "[guid]::NewGuid()" in smoke_script
     assert "down --volumes" in smoke_script
+
+
+def test_compose_smoke_exercises_cookie_auth_csrf_and_session_persistence():
+    smoke_script = (PROJECT_ROOT / "scripts" / "smoke.ps1").read_text(encoding="utf-8")
+
+    assert "LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_EMAIL" in smoke_script
+    assert "@example.com" in smoke_script
+    assert "WebRequestSession" in smoke_script
+    assert "CookieContainer" in smoke_script
+    for route in (
+        "/api/v1/auth/login",
+        "/api/v1/auth/me",
+        "/api/v1/sessions",
+        "/messages",
+        "/api/v1/auth/logout",
+    ):
+        assert route in smoke_script
+    assert "X-CSRF-Token" in smoke_script
+    assert "restart api" in smoke_script
+    assert "$accessToken" not in smoke_script
+    assert "$refreshToken" not in smoke_script
+    assert "$authCookies" not in smoke_script
 
 
 def test_database_cleanup_scripts_preserve_primary_failures_and_report_cleanup_failures():

@@ -6,6 +6,7 @@ $previousBootstrapPassword = $env:LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD
 $previousOwnerPassword = $env:LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD
 $previousAppPassword = $env:LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD
 $previousJwtSecret = $env:LEGAL_ASSISTANT_JWT_SECRET
+$previousAdminEmail = $env:LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_EMAIL
 $previousAdminPassword = $env:LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_PASSWORD
 
 $listener = [System.Net.Sockets.TcpListener]::new(
@@ -20,7 +21,10 @@ $env:LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD = [guid]::NewGuid().ToString("N
 $env:LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD = [guid]::NewGuid().ToString("N")
 $env:LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD = [guid]::NewGuid().ToString("N")
 $env:LEGAL_ASSISTANT_JWT_SECRET = ([guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N"))
-$env:LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_PASSWORD = [guid]::NewGuid().ToString("N")
+$adminEmail = "smoke-$PID-$([guid]::NewGuid().ToString('N'))@example.com"
+$adminPassword = [guid]::NewGuid().ToString("N")
+$env:LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_EMAIL = $adminEmail
+$env:LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_PASSWORD = $adminPassword
 $primaryError = $null
 $cleanupExitCode = 0
 $cleanupError = $null
@@ -37,10 +41,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Compose services did not become ready." }
 
     $baseUrl = "http://127.0.0.1:$smokePort"
-    $health = Invoke-RestMethod `
-        -Uri "$baseUrl/api/v1/health" `
-        -Headers @{ Authorization = "Bearer smoke-secret"; Cookie = "session=smoke-cookie" } `
-        -TimeoutSec 10
+    $health = Invoke-RestMethod -Uri "$baseUrl/api/v1/health" -TimeoutSec 10
     if ($health.status -ne "ok" -or $health.service -ne "legal-assistant-api") {
         throw "Health response did not match the API contract."
     }
@@ -63,13 +64,164 @@ try {
         throw "Vue application shell is unavailable through Caddy."
     }
 
+    $cookieContainer = [System.Net.CookieContainer]::new()
+    $webSession = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+    $webSession.Cookies = $cookieContainer
+    $login = Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/auth/login" `
+        -Method Post `
+        -WebSession $webSession `
+        -ContentType "application/json" `
+        -Body (@{ email = $adminEmail; password = $adminPassword } | ConvertTo-Json -Compress) `
+        -TimeoutSec 10
+    if ($login.user.email -ne $adminEmail) {
+        throw "Administrator login did not return the bootstrap identity."
+    }
+
+    foreach ($cookieName in ("legal_access", "legal_refresh", "legal_csrf")) {
+        if (
+            $null -eq
+            $cookieContainer.GetCookies([uri]"$baseUrl/api/v1/auth/refresh")[$cookieName]
+        ) {
+            throw "Login did not set the expected authentication cookies."
+        }
+    }
+
+    $currentUser = Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/auth/me" `
+        -WebSession $webSession `
+        -TimeoutSec 10
+    if ($currentUser.email -ne $adminEmail) {
+        throw "Current-user lookup did not preserve the authenticated identity."
+    }
+
+    $sessionTitle = "Smoke matter $([guid]::NewGuid().ToString('N'))"
+    $sessionBody = @{ title = $sessionTitle } | ConvertTo-Json -Compress
+    $deniedStatus = $null
+    try {
+        Invoke-WebRequest `
+            -UseBasicParsing `
+            -Uri "$baseUrl/api/v1/sessions" `
+            -Method Post `
+            -WebSession $webSession `
+            -ContentType "application/json" `
+            -Body $sessionBody `
+            -TimeoutSec 10 | Out-Null
+    }
+    catch {
+        if ($null -eq $_.Exception.Response) { throw }
+        $deniedStatus = [int]$_.Exception.Response.StatusCode
+    }
+    if ($deniedStatus -ne 403) {
+        throw "A session write without CSRF was not rejected with HTTP 403."
+    }
+
+    $csrfCookie = $cookieContainer.GetCookies([uri]$baseUrl)["legal_csrf"]
+    if ($null -eq $csrfCookie) { throw "The CSRF cookie is unavailable." }
+    $csrfHeaders = @{ "X-CSRF-Token" = $csrfCookie.Value }
+    $created = Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/sessions" `
+        -Method Post `
+        -WebSession $webSession `
+        -Headers $csrfHeaders `
+        -ContentType "application/json" `
+        -Body $sessionBody `
+        -TimeoutSec 10
+    $sessionId = $created.id
+    if (-not $sessionId -or $created.title -ne $sessionTitle) {
+        throw "Authenticated session creation did not match the API contract."
+    }
+
+    $listed = Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/sessions" `
+        -WebSession $webSession `
+        -TimeoutSec 10
+    if (-not (@($listed.items).id -contains $sessionId)) {
+        throw "The created session was absent from the session list."
+    }
+
+    $renamedTitle = "Renamed smoke matter $([guid]::NewGuid().ToString('N'))"
+    $renamed = Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/sessions/$sessionId" `
+        -Method Patch `
+        -WebSession $webSession `
+        -Headers $csrfHeaders `
+        -ContentType "application/json" `
+        -Body (@{ title = $renamedTitle } | ConvertTo-Json -Compress) `
+        -TimeoutSec 10
+    if ($renamed.title -ne $renamedTitle) {
+        throw "Session rename did not match the API contract."
+    }
+
+    $messages = Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/sessions/$sessionId/messages" `
+        -WebSession $webSession `
+        -TimeoutSec 10
+    if (@($messages.items).Count -ne 0) {
+        throw "A newly created session unexpectedly contained messages."
+    }
+
+    docker compose --project-name $projectName restart api
+    if ($LASTEXITCODE -ne 0) { throw "API container restart failed." }
+
+    $apiReady = $false
+    for ($attempt = 1; $attempt -le 30; $attempt++) {
+        try {
+            $postRestartUser = Invoke-RestMethod `
+                -Uri "$baseUrl/api/v1/auth/me" `
+                -WebSession $webSession `
+                -TimeoutSec 3
+            if ($postRestartUser.email -eq $adminEmail) {
+                $apiReady = $true
+                break
+            }
+        }
+        catch {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    if (-not $apiReady) { throw "API did not recover after restart." }
+
+    $persisted = Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/sessions" `
+        -WebSession $webSession `
+        -TimeoutSec 10
+    if (-not (@($persisted.items).id -contains $sessionId)) {
+        throw "The session did not persist across API restart."
+    }
+
+    Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/sessions/$sessionId" `
+        -Method Delete `
+        -WebSession $webSession `
+        -Headers $csrfHeaders `
+        -TimeoutSec 10 | Out-Null
+    $afterDelete = Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/sessions" `
+        -WebSession $webSession `
+        -TimeoutSec 10
+    if (@($afterDelete.items).id -contains $sessionId) {
+        throw "The deleted session remained visible."
+    }
+
+    Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/auth/logout" `
+        -Method Post `
+        -WebSession $webSession `
+        -Headers $csrfHeaders `
+        -TimeoutSec 10 | Out-Null
+
     $caddyLogs = (docker compose --project-name $projectName logs --no-color web) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "Caddy logs could not be read." }
     if ($caddyLogs -notmatch 'http\.log\.access') {
         throw "Caddy access logging is not enabled."
     }
-    if ($caddyLogs -match 'smoke-secret|smoke-cookie') {
-        throw "Caddy logs exposed credential values."
+    if (
+        $caddyLogs.Contains($adminEmail) -or
+        $caddyLogs.Contains($adminPassword) -or
+        $caddyLogs -match 'legal_access|legal_refresh|legal_csrf'
+    ) {
+        throw "Caddy logs exposed authentication credentials."
     }
 
     Write-Output "Compose smoke test passed on $baseUrl."
@@ -115,6 +267,12 @@ finally {
     }
     else {
         $env:LEGAL_ASSISTANT_JWT_SECRET = $previousJwtSecret
+    }
+    if ($null -eq $previousAdminEmail) {
+        Remove-Item Env:LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_EMAIL -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_EMAIL = $previousAdminEmail
     }
     if ($null -eq $previousAdminPassword) {
         Remove-Item Env:LEGAL_ASSISTANT_BOOTSTRAP_ADMIN_PASSWORD -ErrorAction SilentlyContinue

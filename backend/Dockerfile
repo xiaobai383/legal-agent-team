@@ -6,10 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements.lock ./
-RUN set -eu; \
+RUN --mount=type=cache,target=/root/.cache/pip set -eu; \
     for attempt in 1 2 3; do \
         pip install \
-            --no-cache-dir \
             --require-hashes \
             --timeout 120 \
             --retries 5 \
