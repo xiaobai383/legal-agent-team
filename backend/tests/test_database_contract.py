@@ -208,3 +208,15 @@ def test_compose_smoke_uses_ephemeral_database_credentials_and_volume():
     assert "LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD" in smoke_script
     assert "[guid]::NewGuid()" in smoke_script
     assert "down --volumes" in smoke_script
+
+
+def test_migration_does_not_grant_unused_sequence_privileges():
+    migration = (
+        BACKEND_ROOT
+        / "migrations"
+        / "versions"
+        / "0001_database_foundation.py"
+    ).read_text(encoding="utf-8")
+
+    assert "ALL SEQUENCES" not in migration
+    assert "ALTER DEFAULT PRIVILEGES" not in migration

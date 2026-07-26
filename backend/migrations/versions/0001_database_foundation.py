@@ -86,15 +86,6 @@ def _grant_runtime_access() -> None:
             f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {table_names} TO legal_app"
         )
     )
-    op.execute(
-        sa.text("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO legal_app")
-    )
-    op.execute(
-        sa.text(
-            "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
-            "GRANT USAGE, SELECT ON SEQUENCES TO legal_app"
-        )
-    )
 
 
 def upgrade() -> None:
@@ -189,6 +180,13 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_messages"),
+        sa.UniqueConstraint(
+            "tenant_id",
+            "user_id",
+            "session_id",
+            "id",
+            name="uq_messages_tenant_user_session_id",
+        ),
         sa.UniqueConstraint("session_id", "sequence", name="uq_messages_session_id"),
     )
     op.create_index(
@@ -200,9 +198,9 @@ def upgrade() -> None:
         "fk_sessions_summary_through_message_id_messages",
         "sessions",
         "messages",
-        ["summary_through_message_id"],
-        ["id"],
-        ondelete="SET NULL",
+        ["tenant_id", "user_id", "id", "summary_through_message_id"],
+        ["tenant_id", "user_id", "session_id", "id"],
+        ondelete="SET NULL (summary_through_message_id)",
     )
 
     op.create_table(
@@ -273,12 +271,6 @@ def upgrade() -> None:
     _grant_runtime_access()
 
 def downgrade() -> None:
-    op.execute(
-        sa.text(
-            "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
-            "REVOKE USAGE, SELECT ON SEQUENCES FROM legal_app"
-        )
-    )
     op.drop_table("audit_events")
     op.drop_table("refresh_tokens")
     op.drop_constraint(

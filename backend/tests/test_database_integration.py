@@ -5,8 +5,8 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, inspect, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import create_engine, delete, insert, inspect, select, text, update
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.db.models import AuditEvent, Message, RefreshToken, Session, Tenant, User
 from app.db.session import (
@@ -68,6 +68,10 @@ def test_migrations_upgrade_head_and_downgrade_base():
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT count(*) FROM alembic_version")) == 0
     engine.dispose()
+
+
+def test_migration_matches_sqlalchemy_model_metadata(migrated_database):
+    command.check(_alembic_config())
 
 
 def test_runtime_role_is_non_owner_and_all_tenant_tables_force_rls(
@@ -141,6 +145,18 @@ def test_runtime_role_is_non_owner_and_all_tenant_tables_force_rls(
         assert "redacted_content" in message_columns
         assert "raw_content" not in message_columns
         assert "original_content" not in message_columns
+
+
+def test_runtime_role_has_no_unused_sequence_privileges(migrated_database):
+    with migrated_database.connect() as connection:
+        assert connection.scalar(
+            text(
+                "SELECT count(*) FROM pg_default_acl defaults "
+                "JOIN LATERAL aclexplode(defaults.defaclacl) acl ON true "
+                "JOIN pg_roles grantee ON grantee.oid = acl.grantee "
+                "WHERE defaults.defaclobjtype = 'S' AND grantee.rolname = 'legal_app'"
+            )
+        ) == 0
 
 
 @pytest.mark.skipif(
@@ -434,3 +450,461 @@ def test_database_identity_settings_are_transaction_local(migrated_database):
             ) in (None, "")
     finally:
         app_engine.dispose()
+
+
+@pytest.mark.skipif(
+    not APP_DATABASE_URL,
+    reason="Set LEGAL_ASSISTANT_TEST_DATABASE_URL to run summary integrity tests.",
+)
+def test_summary_pointer_only_accepts_messages_from_the_same_session(
+    migrated_database,
+):
+    tenant_one, tenant_two = uuid4(), uuid4()
+    user_one, user_two = uuid4(), uuid4()
+    session_one, sibling_session, foreign_session = uuid4(), uuid4(), uuid4()
+    own_message, sibling_message, foreign_message = uuid4(), uuid4(), uuid4()
+
+    with migrated_database.begin() as connection:
+        connection.execute(
+            text("INSERT INTO tenants (id, name) VALUES (:id, :name)"),
+            [
+                {"id": tenant_one, "name": "Summary Tenant One"},
+                {"id": tenant_two, "name": "Summary Tenant Two"},
+            ],
+        )
+        connection.execute(
+            text(
+                "INSERT INTO users (id, tenant_id, email, password_hash) "
+                "VALUES (:id, :tenant_id, :email, 'test-hash')"
+            ),
+            [
+                {
+                    "id": user_one,
+                    "tenant_id": tenant_one,
+                    "email": "summary-one@example.test",
+                },
+                {
+                    "id": user_two,
+                    "tenant_id": tenant_two,
+                    "email": "summary-two@example.test",
+                },
+            ],
+        )
+        connection.execute(
+            text(
+                "INSERT INTO sessions (id, tenant_id, user_id) "
+                "VALUES (:id, :tenant_id, :user_id)"
+            ),
+            [
+                {"id": session_one, "tenant_id": tenant_one, "user_id": user_one},
+                {"id": sibling_session, "tenant_id": tenant_one, "user_id": user_one},
+                {"id": foreign_session, "tenant_id": tenant_two, "user_id": user_two},
+            ],
+        )
+        connection.execute(
+            text(
+                "INSERT INTO messages "
+                "(id, tenant_id, user_id, session_id, role, sequence, redacted_content) "
+                "VALUES (:id, :tenant_id, :user_id, :session_id, 'assistant', 1, 'redacted')"
+            ),
+            [
+                {
+                    "id": own_message,
+                    "tenant_id": tenant_one,
+                    "user_id": user_one,
+                    "session_id": session_one,
+                },
+                {
+                    "id": sibling_message,
+                    "tenant_id": tenant_one,
+                    "user_id": user_one,
+                    "session_id": sibling_session,
+                },
+                {
+                    "id": foreign_message,
+                    "tenant_id": tenant_two,
+                    "user_id": user_two,
+                    "session_id": foreign_session,
+                },
+            ],
+        )
+
+    app_engine = create_database_engine(APP_DATABASE_URL or "")
+    session_factory = create_session_factory(app_engine)
+    try:
+        for invalid_message_id in (sibling_message, foreign_message):
+            with pytest.raises(IntegrityError):
+                with database_transaction(session_factory, tenant_one, user_one) as session:
+                    session.execute(
+                        update(Session)
+                        .where(Session.id == session_one)
+                        .values(summary_through_message_id=invalid_message_id)
+                    )
+
+        with database_transaction(session_factory, tenant_one, user_one) as session:
+            session.execute(
+                update(Session)
+                .where(Session.id == session_one)
+                .values(summary_through_message_id=own_message)
+            )
+    finally:
+        app_engine.dispose()
+
+    with migrated_database.connect() as connection:
+        assert connection.scalar(
+            text(
+                "SELECT summary_through_message_id FROM sessions WHERE id = :session_id"
+            ),
+            {"session_id": session_one},
+        ) == own_message
+
+
+@pytest.fixture
+def rls_write_records(migrated_database):
+    records = {
+        "tenant_one": uuid4(),
+        "tenant_two": uuid4(),
+        "user_one": uuid4(),
+        "user_sibling": uuid4(),
+        "user_two": uuid4(),
+        "session_one": uuid4(),
+        "session_update_target": uuid4(),
+        "session_sibling": uuid4(),
+        "session_two": uuid4(),
+        "message_one": uuid4(),
+        "message_sibling": uuid4(),
+        "message_two": uuid4(),
+        "refresh_one": uuid4(),
+        "refresh_sibling": uuid4(),
+        "refresh_two": uuid4(),
+        "audit_one": uuid4(),
+        "audit_sibling": uuid4(),
+        "audit_two": uuid4(),
+    }
+    with migrated_database.begin() as connection:
+        connection.execute(
+            text("INSERT INTO tenants (id, name) VALUES (:id, :name)"),
+            [
+                {"id": records["tenant_one"], "name": "Write Tenant One"},
+                {"id": records["tenant_two"], "name": "Write Tenant Two"},
+            ],
+        )
+        connection.execute(
+            text(
+                "INSERT INTO users (id, tenant_id, email, password_hash) "
+                "VALUES (:id, :tenant_id, :email, 'test-hash')"
+            ),
+            [
+                {
+                    "id": records["user_one"],
+                    "tenant_id": records["tenant_one"],
+                    "email": "write-one@example.test",
+                },
+                {
+                    "id": records["user_sibling"],
+                    "tenant_id": records["tenant_one"],
+                    "email": "write-sibling@example.test",
+                },
+                {
+                    "id": records["user_two"],
+                    "tenant_id": records["tenant_two"],
+                    "email": "write-two@example.test",
+                },
+            ],
+        )
+        connection.execute(
+            text(
+                "INSERT INTO sessions (id, tenant_id, user_id, title) "
+                "VALUES (:id, :tenant_id, :user_id, :title)"
+            ),
+            [
+                {
+                    "id": records["session_one"],
+                    "tenant_id": records["tenant_one"],
+                    "user_id": records["user_one"],
+                    "title": "Write Session One",
+                },
+                {
+                    "id": records["session_update_target"],
+                    "tenant_id": records["tenant_one"],
+                    "user_id": records["user_one"],
+                    "title": "Write Update Target",
+                },
+                {
+                    "id": records["session_sibling"],
+                    "tenant_id": records["tenant_one"],
+                    "user_id": records["user_sibling"],
+                    "title": "Write Sibling Session",
+                },
+                {
+                    "id": records["session_two"],
+                    "tenant_id": records["tenant_two"],
+                    "user_id": records["user_two"],
+                    "title": "Write Session Two",
+                },
+            ],
+        )
+        connection.execute(
+            text(
+                "INSERT INTO messages "
+                "(id, tenant_id, user_id, session_id, role, sequence, redacted_content) "
+                "VALUES (:id, :tenant_id, :user_id, :session_id, 'user', 1, :content)"
+            ),
+            [
+                {
+                    "id": records["message_one"],
+                    "tenant_id": records["tenant_one"],
+                    "user_id": records["user_one"],
+                    "session_id": records["session_one"],
+                    "content": "write redacted one",
+                },
+                {
+                    "id": records["message_sibling"],
+                    "tenant_id": records["tenant_one"],
+                    "user_id": records["user_sibling"],
+                    "session_id": records["session_sibling"],
+                    "content": "write sibling redacted",
+                },
+                {
+                    "id": records["message_two"],
+                    "tenant_id": records["tenant_two"],
+                    "user_id": records["user_two"],
+                    "session_id": records["session_two"],
+                    "content": "write redacted two",
+                },
+            ],
+        )
+        connection.execute(
+            text(
+                "INSERT INTO refresh_tokens "
+                "(id, tenant_id, user_id, token_hash, family_id, expires_at) "
+                "VALUES (:id, :tenant_id, :user_id, :token_hash, :family_id, "
+                "now() + interval '1 day')"
+            ),
+            [
+                {
+                    "id": records["refresh_one"],
+                    "tenant_id": records["tenant_one"],
+                    "user_id": records["user_one"],
+                    "token_hash": "write-token-one",
+                    "family_id": uuid4(),
+                },
+                {
+                    "id": records["refresh_sibling"],
+                    "tenant_id": records["tenant_one"],
+                    "user_id": records["user_sibling"],
+                    "token_hash": "write-token-sibling",
+                    "family_id": uuid4(),
+                },
+                {
+                    "id": records["refresh_two"],
+                    "tenant_id": records["tenant_two"],
+                    "user_id": records["user_two"],
+                    "token_hash": "write-token-two",
+                    "family_id": uuid4(),
+                },
+            ],
+        )
+        connection.execute(
+            text(
+                "INSERT INTO audit_events (id, tenant_id, user_id, event_type) "
+                "VALUES (:id, :tenant_id, :user_id, :event_type)"
+            ),
+            [
+                {
+                    "id": records["audit_one"],
+                    "tenant_id": records["tenant_one"],
+                    "user_id": records["user_one"],
+                    "event_type": "write.one",
+                },
+                {
+                    "id": records["audit_sibling"],
+                    "tenant_id": records["tenant_one"],
+                    "user_id": records["user_sibling"],
+                    "event_type": "write.sibling",
+                },
+                {
+                    "id": records["audit_two"],
+                    "tenant_id": records["tenant_two"],
+                    "user_id": records["user_two"],
+                    "event_type": "write.two",
+                },
+            ],
+        )
+    return migrated_database, records
+
+
+@pytest.mark.skipif(
+    not APP_DATABASE_URL,
+    reason="Set LEGAL_ASSISTANT_TEST_DATABASE_URL to run RLS write tests.",
+)
+def test_runtime_role_rejects_cross_identity_inserts(rls_write_records):
+    _, records = rls_write_records
+    app_engine = create_database_engine(APP_DATABASE_URL or "")
+    session_factory = create_session_factory(app_engine)
+    cross_identity_inserts = (
+        insert(Session).values(
+            tenant_id=records["tenant_one"],
+            user_id=records["user_sibling"],
+            title="blocked sibling session",
+        ),
+        insert(Session).values(
+            tenant_id=records["tenant_two"],
+            user_id=records["user_two"],
+            title="blocked session",
+        ),
+        insert(Message).values(
+            tenant_id=records["tenant_one"],
+            user_id=records["user_sibling"],
+            session_id=records["session_sibling"],
+            role="user",
+            sequence=2,
+            redacted_content="blocked sibling message",
+        ),
+        insert(Message).values(
+            tenant_id=records["tenant_two"],
+            user_id=records["user_two"],
+            session_id=records["session_two"],
+            role="user",
+            sequence=2,
+            redacted_content="blocked message",
+        ),
+        insert(RefreshToken).values(
+            tenant_id=records["tenant_one"],
+            user_id=records["user_sibling"],
+            token_hash="blocked-sibling-token",
+            family_id=uuid4(),
+            expires_at=text("now() + interval '1 day'"),
+        ),
+        insert(RefreshToken).values(
+            tenant_id=records["tenant_two"],
+            user_id=records["user_two"],
+            token_hash="blocked-token",
+            family_id=uuid4(),
+            expires_at=text("now() + interval '1 day'"),
+        ),
+        insert(AuditEvent).values(
+            tenant_id=records["tenant_one"],
+            user_id=records["user_sibling"],
+            event_type="blocked.sibling.audit",
+        ),
+        insert(AuditEvent).values(
+            tenant_id=records["tenant_two"],
+            user_id=records["user_two"],
+            event_type="blocked.audit",
+        ),
+    )
+    try:
+        for statement in cross_identity_inserts:
+            with pytest.raises(DBAPIError):
+                with database_transaction(
+                    session_factory,
+                    records["tenant_one"],
+                    records["user_one"],
+                ) as session:
+                    session.execute(statement)
+    finally:
+        app_engine.dispose()
+
+
+@pytest.mark.skipif(
+    not APP_DATABASE_URL,
+    reason="Set LEGAL_ASSISTANT_TEST_DATABASE_URL to run RLS write tests.",
+)
+def test_runtime_role_rejects_identity_changing_updates(rls_write_records):
+    _, records = rls_write_records
+    app_engine = create_database_engine(APP_DATABASE_URL or "")
+    session_factory = create_session_factory(app_engine)
+    try:
+        with pytest.raises(DBAPIError):
+            with database_transaction(
+                session_factory,
+                records["tenant_one"],
+                records["user_one"],
+            ) as session:
+                session.execute(
+                    update(Session)
+                    .where(Session.id == records["session_update_target"])
+                    .values(
+                        tenant_id=records["tenant_one"],
+                        user_id=records["user_sibling"],
+                    )
+                )
+
+        with pytest.raises(DBAPIError):
+            with database_transaction(
+                session_factory,
+                records["tenant_one"],
+                records["user_one"],
+            ) as session:
+                session.execute(
+                    update(Message)
+                    .where(Message.id == records["message_one"])
+                    .values(
+                        tenant_id=records["tenant_one"],
+                        user_id=records["user_sibling"],
+                        session_id=records["session_sibling"],
+                    )
+                )
+    finally:
+        app_engine.dispose()
+
+
+@pytest.mark.skipif(
+    not APP_DATABASE_URL,
+    reason="Set LEGAL_ASSISTANT_TEST_DATABASE_URL to run RLS write tests.",
+)
+def test_runtime_role_cannot_update_or_delete_foreign_rows(rls_write_records):
+    owner_engine, records = rls_write_records
+    app_engine = create_database_engine(APP_DATABASE_URL or "")
+    session_factory = create_session_factory(app_engine)
+    try:
+        with database_transaction(
+            session_factory,
+            records["tenant_one"],
+            records["user_one"],
+        ) as session:
+            assert session.execute(
+                update(Session)
+                .where(Session.id == records["session_sibling"])
+                .values(title="blocked update")
+            ).rowcount == 0
+            assert session.execute(
+                update(Message)
+                .where(Message.id == records["message_sibling"])
+                .values(redacted_content="blocked update")
+            ).rowcount == 0
+            assert session.execute(
+                delete(RefreshToken).where(
+                    RefreshToken.id == records["refresh_sibling"]
+                )
+            ).rowcount == 0
+            assert session.execute(
+                delete(AuditEvent).where(AuditEvent.id == records["audit_sibling"])
+            ).rowcount == 0
+            assert session.execute(
+                delete(Message).where(Message.id == records["message_sibling"])
+            ).rowcount == 0
+            assert session.execute(
+                delete(Session).where(Session.id == records["session_sibling"])
+            ).rowcount == 0
+    finally:
+        app_engine.dispose()
+
+    with owner_engine.connect() as connection:
+        assert connection.scalar(
+            text("SELECT title FROM sessions WHERE id = :id"),
+            {"id": records["session_sibling"]},
+        ) == "Write Sibling Session"
+        assert connection.scalar(
+            text("SELECT redacted_content FROM messages WHERE id = :id"),
+            {"id": records["message_sibling"]},
+        ) == "write sibling redacted"
+        assert connection.scalar(
+            text("SELECT count(*) FROM refresh_tokens WHERE id = :id"),
+            {"id": records["refresh_sibling"]},
+        ) == 1
+        assert connection.scalar(
+            text("SELECT count(*) FROM audit_events WHERE id = :id"),
+            {"id": records["audit_sibling"]},
+        ) == 1

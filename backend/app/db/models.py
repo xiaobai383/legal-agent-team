@@ -84,6 +84,13 @@ class Session(_UUIDTimestampModel):
             ["users.tenant_id", "users.id"],
             ondelete="CASCADE",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id", "id", "summary_through_message_id"],
+            ["messages.tenant_id", "messages.user_id", "messages.session_id", "messages.id"],
+            name="fk_sessions_summary_through_message_id_messages",
+            ondelete="SET NULL (summary_through_message_id)",
+            use_alter=True,
+        ),
         UniqueConstraint("tenant_id", "user_id", "id"),
         Index("ix_sessions_tenant_user_updated", "tenant_id", "user_id", "updated_at"),
     )
@@ -98,7 +105,6 @@ class Session(_UUIDTimestampModel):
     summary: Mapped[str | None] = mapped_column(Text)
     summary_through_message_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("messages.id", ondelete="SET NULL", use_alter=True),
     )
 
 
@@ -109,6 +115,13 @@ class Message(_UUIDTimestampModel):
             ["tenant_id", "user_id", "session_id"],
             ["sessions.tenant_id", "sessions.user_id", "sessions.id"],
             ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "tenant_id",
+            "user_id",
+            "session_id",
+            "id",
+            name="uq_messages_tenant_user_session_id",
         ),
         UniqueConstraint("session_id", "sequence"),
         CheckConstraint(
