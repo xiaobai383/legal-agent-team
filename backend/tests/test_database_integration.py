@@ -1,5 +1,7 @@
 import os
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 from uuid import uuid4
 
 import pytest
@@ -18,12 +20,26 @@ from app.db.session import (
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 MIGRATION_DATABASE_URL = os.environ.get("LEGAL_ASSISTANT_TEST_MIGRATION_DATABASE_URL")
+BOOTSTRAP_DATABASE_URL = os.environ.get("LEGAL_ASSISTANT_TEST_BOOTSTRAP_DATABASE_URL")
 APP_DATABASE_URL = os.environ.get("LEGAL_ASSISTANT_TEST_DATABASE_URL")
 
 pytestmark = pytest.mark.skipif(
     not MIGRATION_DATABASE_URL,
     reason="Set LEGAL_ASSISTANT_TEST_MIGRATION_DATABASE_URL to run PostgreSQL tests.",
 )
+
+
+def _assert_insufficient_privilege(error: pytest.ExceptionInfo[DBAPIError]) -> None:
+    assert getattr(error.value.orig, "sqlstate", None) == "42501"
+
+
+@contextmanager
+def _runtime_session_factory() -> Iterator:
+    engine = create_database_engine(APP_DATABASE_URL or "")
+    try:
+        yield create_session_factory(engine)
+    finally:
+        engine.dispose()
 
 
 def _alembic_config() -> Config:
@@ -39,7 +55,7 @@ def migrated_database():
     config = _alembic_config()
     command.downgrade(config, "base")
     command.upgrade(config, "head")
-    engine = create_engine(MIGRATION_DATABASE_URL or "")
+    engine = create_engine(BOOTSTRAP_DATABASE_URL or MIGRATION_DATABASE_URL or "")
     try:
         yield engine
     finally:
@@ -49,7 +65,7 @@ def migrated_database():
 
 def test_migrations_upgrade_head_and_downgrade_base():
     config = _alembic_config()
-    engine = create_engine(MIGRATION_DATABASE_URL or "")
+    engine = create_engine(BOOTSTRAP_DATABASE_URL or MIGRATION_DATABASE_URL or "")
 
     command.downgrade(config, "base")
     command.upgrade(config, "head")
@@ -67,6 +83,15 @@ def test_migrations_upgrade_head_and_downgrade_base():
     assert set(inspect(engine).get_table_names()) == {"alembic_version"}
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT count(*) FROM alembic_version")) == 0
+        assert connection.scalar(
+            text(
+                "SELECT count(*) FROM pg_namespace namespace "
+                "JOIN LATERAL aclexplode(namespace.nspacl) acl ON true "
+                "JOIN pg_roles grantee ON grantee.oid = acl.grantee "
+                "WHERE namespace.nspname = 'public' "
+                "AND grantee.rolname = 'legal_app'"
+            )
+        ) == 0
     engine.dispose()
 
 
@@ -86,13 +111,33 @@ def test_runtime_role_is_non_owner_and_all_tenant_tables_force_rls(
         "audit_events",
     }
     with migrated_database.connect() as connection:
-        role = connection.execute(
+        roles = connection.execute(
             text(
-                "SELECT rolsuper, rolcreatedb, rolcreaterole, rolbypassrls "
-                "FROM pg_roles WHERE rolname = 'legal_app'"
+                "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolbypassrls "
+                "FROM pg_roles WHERE rolname IN ('legal_owner', 'legal_app')"
             )
-        ).one()
-        assert tuple(role) == (False, False, False, False)
+        ).all()
+        assert {
+            role.rolname: tuple(role)[1:]
+            for role in roles
+        } == {
+            "legal_owner": (False, False, False, False),
+            "legal_app": (False, False, False, False),
+        }
+        assert connection.scalar(
+            text(
+                "SELECT owner.rolname FROM pg_database database "
+                "JOIN pg_roles owner ON owner.oid = database.datdba "
+                "WHERE database.datname = current_database()"
+            )
+        ) == "legal_owner"
+        assert connection.scalar(
+            text(
+                "SELECT owner.rolname FROM pg_namespace namespace "
+                "JOIN pg_roles owner ON owner.oid = namespace.nspowner "
+                "WHERE namespace.nspname = 'public'"
+            )
+        ) == "legal_owner"
 
         table_state = connection.execute(
             text(
@@ -104,7 +149,7 @@ def test_runtime_role_is_non_owner_and_all_tenant_tables_force_rls(
             {"tables": sorted(table_names)},
         ).all()
         assert {row.relname for row in table_state} == table_names
-        assert all(row.rolname != "legal_app" for row in table_state)
+        assert all(row.rolname == "legal_owner" for row in table_state)
         assert all(row.relrowsecurity and row.relforcerowsecurity for row in table_state)
 
         policies = {
@@ -131,13 +176,18 @@ def test_runtime_role_is_non_owner_and_all_tenant_tables_force_rls(
 
         for table_name in table_names:
             for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
-                assert connection.scalar(
+                has_privilege = connection.scalar(
                     text(
                         "SELECT has_table_privilege("
                         "'legal_app', :table_name, :privilege)"
                     ),
                     {"table_name": table_name, "privilege": privilege},
                 )
+                expected = not (
+                    table_name == "audit_events"
+                    and privilege in ("UPDATE", "DELETE")
+                )
+                assert has_privilege is expected
 
         message_columns = {
             column["name"] for column in inspect(connection).get_columns("messages")
@@ -740,8 +790,6 @@ def rls_write_records(migrated_database):
 )
 def test_runtime_role_rejects_cross_identity_inserts(rls_write_records):
     _, records = rls_write_records
-    app_engine = create_database_engine(APP_DATABASE_URL or "")
-    session_factory = create_session_factory(app_engine)
     cross_identity_inserts = (
         insert(Session).values(
             tenant_id=records["tenant_one"],
@@ -794,17 +842,16 @@ def test_runtime_role_rejects_cross_identity_inserts(rls_write_records):
             event_type="blocked.audit",
         ),
     )
-    try:
+    with _runtime_session_factory() as session_factory:
         for statement in cross_identity_inserts:
-            with pytest.raises(DBAPIError):
+            with pytest.raises(DBAPIError) as error:
                 with database_transaction(
                     session_factory,
                     records["tenant_one"],
                     records["user_one"],
                 ) as session:
                     session.execute(statement)
-    finally:
-        app_engine.dispose()
+            _assert_insufficient_privilege(error)
 
 
 @pytest.mark.skipif(
@@ -813,10 +860,8 @@ def test_runtime_role_rejects_cross_identity_inserts(rls_write_records):
 )
 def test_runtime_role_rejects_identity_changing_updates(rls_write_records):
     _, records = rls_write_records
-    app_engine = create_database_engine(APP_DATABASE_URL or "")
-    session_factory = create_session_factory(app_engine)
-    try:
-        with pytest.raises(DBAPIError):
+    with _runtime_session_factory() as session_factory:
+        with pytest.raises(DBAPIError) as session_error:
             with database_transaction(
                 session_factory,
                 records["tenant_one"],
@@ -830,8 +875,9 @@ def test_runtime_role_rejects_identity_changing_updates(rls_write_records):
                         user_id=records["user_sibling"],
                     )
                 )
+        _assert_insufficient_privilege(session_error)
 
-        with pytest.raises(DBAPIError):
+        with pytest.raises(DBAPIError) as message_error:
             with database_transaction(
                 session_factory,
                 records["tenant_one"],
@@ -846,8 +892,7 @@ def test_runtime_role_rejects_identity_changing_updates(rls_write_records):
                         session_id=records["session_sibling"],
                     )
                 )
-    finally:
-        app_engine.dispose()
+        _assert_insufficient_privilege(message_error)
 
 
 @pytest.mark.skipif(
@@ -856,9 +901,7 @@ def test_runtime_role_rejects_identity_changing_updates(rls_write_records):
 )
 def test_runtime_role_cannot_update_or_delete_foreign_rows(rls_write_records):
     owner_engine, records = rls_write_records
-    app_engine = create_database_engine(APP_DATABASE_URL or "")
-    session_factory = create_session_factory(app_engine)
-    try:
+    with _runtime_session_factory() as session_factory:
         with database_transaction(
             session_factory,
             records["tenant_one"],
@@ -880,16 +923,11 @@ def test_runtime_role_cannot_update_or_delete_foreign_rows(rls_write_records):
                 )
             ).rowcount == 0
             assert session.execute(
-                delete(AuditEvent).where(AuditEvent.id == records["audit_sibling"])
-            ).rowcount == 0
-            assert session.execute(
                 delete(Message).where(Message.id == records["message_sibling"])
             ).rowcount == 0
             assert session.execute(
                 delete(Session).where(Session.id == records["session_sibling"])
             ).rowcount == 0
-    finally:
-        app_engine.dispose()
 
     with owner_engine.connect() as connection:
         assert connection.scalar(
@@ -908,3 +946,127 @@ def test_runtime_role_cannot_update_or_delete_foreign_rows(rls_write_records):
             text("SELECT count(*) FROM audit_events WHERE id = :id"),
             {"id": records["audit_sibling"]},
         ) == 1
+
+
+@pytest.mark.skipif(
+    not APP_DATABASE_URL,
+    reason="Set LEGAL_ASSISTANT_TEST_DATABASE_URL to run RLS write tests.",
+)
+def test_runtime_role_can_insert_update_and_delete_own_rows(rls_write_records):
+    owner_engine, records = rls_write_records
+    own_session = uuid4()
+    own_message = uuid4()
+    own_refresh = uuid4()
+    own_audit = uuid4()
+
+    with _runtime_session_factory() as session_factory:
+        with database_transaction(
+            session_factory,
+            records["tenant_one"],
+            records["user_one"],
+        ) as session:
+            assert session.scalar(
+                insert(Session).values(
+                    id=own_session,
+                    tenant_id=records["tenant_one"],
+                    user_id=records["user_one"],
+                    title="Own insert",
+                ).returning(Session.id)
+            ) == own_session
+            assert session.scalar(
+                insert(Message).values(
+                    id=own_message,
+                    tenant_id=records["tenant_one"],
+                    user_id=records["user_one"],
+                    session_id=own_session,
+                    role="user",
+                    sequence=1,
+                    redacted_content="own insert",
+                ).returning(Message.id)
+            ) == own_message
+            assert session.scalar(
+                insert(RefreshToken).values(
+                    id=own_refresh,
+                    tenant_id=records["tenant_one"],
+                    user_id=records["user_one"],
+                    token_hash=f"own-{own_refresh.hex}",
+                    family_id=uuid4(),
+                    expires_at=text("now() + interval '1 day'"),
+                ).returning(RefreshToken.id)
+            ) == own_refresh
+            assert session.scalar(
+                insert(AuditEvent).values(
+                    id=own_audit,
+                    tenant_id=records["tenant_one"],
+                    user_id=records["user_one"],
+                    event_type="own.insert",
+                ).returning(AuditEvent.id)
+            ) == own_audit
+
+            assert session.scalar(
+                select(AuditEvent.event_type).where(AuditEvent.id == own_audit)
+            ) == "own.insert"
+            assert session.execute(
+                update(Session)
+                .where(Session.id == own_session)
+                .values(title="Own update")
+            ).rowcount == 1
+            assert session.execute(
+                update(Message)
+                .where(Message.id == own_message)
+                .values(redacted_content="own update")
+            ).rowcount == 1
+            assert session.execute(
+                update(RefreshToken)
+                .where(RefreshToken.id == own_refresh)
+                .values(revoked_at=text("now()"))
+            ).rowcount == 1
+            assert session.execute(
+                delete(Message).where(Message.id == own_message)
+            ).rowcount == 1
+            assert session.execute(
+                delete(RefreshToken).where(RefreshToken.id == own_refresh)
+            ).rowcount == 1
+            assert session.execute(
+                delete(Session).where(Session.id == own_session)
+            ).rowcount == 1
+
+    with owner_engine.connect() as connection:
+        assert connection.scalar(
+            text("SELECT count(*) FROM sessions WHERE id = :id"), {"id": own_session}
+        ) == 0
+        assert connection.scalar(
+            text("SELECT count(*) FROM messages WHERE id = :id"), {"id": own_message}
+        ) == 0
+        assert connection.scalar(
+            text("SELECT count(*) FROM refresh_tokens WHERE id = :id"),
+            {"id": own_refresh},
+        ) == 0
+        assert connection.scalar(
+            text("SELECT event_type FROM audit_events WHERE id = :id"),
+            {"id": own_audit},
+        ) == "own.insert"
+
+
+@pytest.mark.skipif(
+    not APP_DATABASE_URL,
+    reason="Set LEGAL_ASSISTANT_TEST_DATABASE_URL to run audit privilege tests.",
+)
+def test_runtime_role_cannot_update_or_delete_audit_events(rls_write_records):
+    _, records = rls_write_records
+    statements = (
+        update(AuditEvent)
+        .where(AuditEvent.id == records["audit_one"])
+        .values(event_type="blocked.update"),
+        delete(AuditEvent).where(AuditEvent.id == records["audit_one"]),
+    )
+    with _runtime_session_factory() as session_factory:
+        for statement in statements:
+            with pytest.raises(DBAPIError) as error:
+                with database_transaction(
+                    session_factory,
+                    records["tenant_one"],
+                    records["user_one"],
+                ) as session:
+                    session.execute(statement)
+            _assert_insufficient_privilege(error)

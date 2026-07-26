@@ -77,7 +77,6 @@ def _grant_runtime_access() -> None:
             "sessions",
             "messages",
             "refresh_tokens",
-            "audit_events",
         )
     )
     op.execute(sa.text("GRANT USAGE ON SCHEMA public TO legal_app"))
@@ -86,6 +85,26 @@ def _grant_runtime_access() -> None:
             f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {table_names} TO legal_app"
         )
     )
+    op.execute(
+        sa.text("GRANT SELECT, INSERT ON TABLE audit_events TO legal_app")
+    )
+
+
+def _revoke_runtime_access() -> None:
+    table_names = ", ".join(
+        (
+            "tenants",
+            "users",
+            "sessions",
+            "messages",
+            "refresh_tokens",
+            "audit_events",
+        )
+    )
+    op.execute(
+        sa.text(f"REVOKE ALL PRIVILEGES ON TABLE {table_names} FROM legal_app")
+    )
+    op.execute(sa.text("REVOKE USAGE ON SCHEMA public FROM legal_app"))
 
 
 def upgrade() -> None:
@@ -270,7 +289,9 @@ def upgrade() -> None:
     _enable_rls()
     _grant_runtime_access()
 
+
 def downgrade() -> None:
+    _revoke_runtime_access()
     op.drop_table("audit_events")
     op.drop_table("refresh_tokens")
     op.drop_constraint(

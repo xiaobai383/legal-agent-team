@@ -3,21 +3,37 @@ services:
     image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
     environment:
       POSTGRES_DB: ${LEGAL_ASSISTANT_POSTGRES_DB:-legal_assistant}
-      POSTGRES_USER: legal_owner
-      POSTGRES_PASSWORD: ${LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD}
-      LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD: ${LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD}
     volumes:
       - legal_assistant_postgres_data:/var/lib/postgresql/data
-      - ./infra/postgres/init/001-create-app-role.sh:/docker-entrypoint-initdb.d/001-create-app-role.sh:ro
     healthcheck:
       test:
         - CMD-SHELL
-        - pg_isready -U legal_owner -d "$${POSTGRES_DB}"
+        - pg_isready -U postgres -d "$${POSTGRES_DB}"
       interval: 5s
       timeout: 3s
       retries: 10
       start_period: 5s
     restart: unless-stopped
+
+  roles:
+    image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+    command:
+      - /bin/sh
+      - /usr/local/bin/sync-roles.sh
+    environment:
+      PGHOST: db
+      LEGAL_ASSISTANT_POSTGRES_DB: ${LEGAL_ASSISTANT_POSTGRES_DB:-legal_assistant}
+      LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD: ${LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD}
+      LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD: ${LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD}
+      LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD: ${LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD}
+    volumes:
+      - ./infra/postgres/sync-roles.sh:/usr/local/bin/sync-roles.sh:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
 
   migrate:
     build:
@@ -29,8 +45,8 @@ services:
     environment:
       LEGAL_ASSISTANT_MIGRATION_DATABASE_URL: postgresql+psycopg://legal_owner:${LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD:?set LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD}@db:5432/${LEGAL_ASSISTANT_POSTGRES_DB:-legal_assistant}
     depends_on:
-      db:
-        condition: service_healthy
+      roles:
+        condition: service_completed_successfully
     restart: "no"
 
   api:

@@ -144,31 +144,42 @@ def test_compose_separates_migration_owner_from_runtime_role():
 
     database = services["db"]
     assert database["image"].startswith("postgres:16-alpine@sha256:")
+    assert database["environment"]["POSTGRES_USER"] == "postgres"
+    assert "BOOTSTRAP_PASSWORD" in database["environment"]["POSTGRES_PASSWORD"]
     assert any(
         str(volume).startswith("legal_assistant_postgres_data:")
         for volume in database["volumes"]
     )
-    assert any(
-        "infra/postgres/init/001-create-app-role.sh" in str(volume)
-        for volume in database["volumes"]
-    )
+    assert not any("docker-entrypoint-initdb.d" in str(volume) for volume in database["volumes"])
     assert "pg_isready" in " ".join(database["healthcheck"]["test"])
 
+    coordinator = services["roles"]
     migration = services["migrate"]
     api = services["api"]
+    assert coordinator["depends_on"]["db"]["condition"] == "service_healthy"
+    assert coordinator["restart"] == "no"
+    assert "LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD" in coordinator["environment"]
+    assert "LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD" in coordinator["environment"]
+    assert "LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD" in coordinator["environment"]
     assert "legal_owner" in migration["environment"][
         "LEGAL_ASSISTANT_MIGRATION_DATABASE_URL"
     ]
     assert "legal_app" in api["environment"]["LEGAL_ASSISTANT_DATABASE_URL"]
-    assert migration["depends_on"]["db"]["condition"] == "service_healthy"
+    assert migration["depends_on"]["roles"]["condition"] == "service_completed_successfully"
     assert api["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
+    api_environment = " ".join(str(value) for value in api["environment"].values())
+    assert "BOOTSTRAP_PASSWORD" not in api_environment
+    assert "OWNER_PASSWORD" not in api_environment
 
     assert "legal_assistant_postgres_data" in compose["volumes"]
-    initializer = PROJECT_ROOT / "infra" / "postgres" / "init" / "001-create-app-role.sh"
-    assert initializer.is_file()
-    initializer_source = initializer.read_text(encoding="utf-8")
-    assert "legal_app" in initializer_source
-    assert "NOBYPASSRLS" in initializer_source
+    coordinator_script = PROJECT_ROOT / "infra" / "postgres" / "sync-roles.sh"
+    assert coordinator_script.is_file()
+    coordinator_source = coordinator_script.read_text(encoding="utf-8")
+    for role in ("legal_owner", "legal_app"):
+        assert role in coordinator_source
+    assert coordinator_source.count("NOBYPASSRLS") >= 2
+    assert coordinator_source.count("NOSUPERUSER") >= 2
+    assert coordinator_source.count("NOCREATEROLE") >= 2
 
     dockerfile = (BACKEND_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY alembic.ini" in dockerfile
@@ -184,17 +195,20 @@ def test_postgresql_integration_test_runner_uses_disposable_real_database():
     compose = yaml.safe_load(test_compose_path.read_text(encoding="utf-8"))
     database = compose["services"]["db-test"]
     assert database["image"].startswith("postgres:16-alpine@sha256:")
+    assert database["environment"]["POSTGRES_USER"] == "postgres"
     assert database["tmpfs"] == ["/var/lib/postgresql/data"]
     assert any(str(port).startswith("127.0.0.1::5432") for port in database["ports"])
-    assert any(
-        "infra/postgres/init/001-create-app-role.sh" in str(volume)
-        for volume in database["volumes"]
-    )
+    assert not any("docker-entrypoint-initdb.d" in str(volume) for volume in database.get("volumes", []))
+    coordinator = compose["services"]["roles-test"]
+    assert coordinator["depends_on"]["db-test"]["condition"] == "service_healthy"
 
     runner = runner_path.read_text(encoding="utf-8")
+    assert "LEGAL_ASSISTANT_TEST_POSTGRES_BOOTSTRAP_PASSWORD" in runner
+    assert "LEGAL_ASSISTANT_TEST_BOOTSTRAP_DATABASE_URL" in runner
     assert "LEGAL_ASSISTANT_TEST_MIGRATION_DATABASE_URL" in runner
     assert "LEGAL_ASSISTANT_TEST_DATABASE_URL" in runner
     assert "docker compose" in runner
+    assert "--force-recreate roles-test" in runner
     assert "down --volumes" in runner
 
     check_script = (PROJECT_ROOT / "scripts" / "check.ps1").read_text(encoding="utf-8")
@@ -204,10 +218,20 @@ def test_postgresql_integration_test_runner_uses_disposable_real_database():
 def test_compose_smoke_uses_ephemeral_database_credentials_and_volume():
     smoke_script = (PROJECT_ROOT / "scripts" / "smoke.ps1").read_text(encoding="utf-8")
 
+    assert "LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD" in smoke_script
     assert "LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD" in smoke_script
     assert "LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD" in smoke_script
     assert "[guid]::NewGuid()" in smoke_script
     assert "down --volumes" in smoke_script
+
+
+def test_database_cleanup_scripts_preserve_primary_failures_and_report_cleanup_failures():
+    for script_name in ("test-db.ps1", "smoke.ps1"):
+        source = (PROJECT_ROOT / "scripts" / script_name).read_text(encoding="utf-8")
+        assert "$primaryError" in source
+        assert "$cleanupExitCode" in source
+        assert "Write-Warning" in source
+        assert "cleanup failed" in source.lower()
 
 
 def test_migration_does_not_grant_unused_sequence_privileges():
@@ -220,3 +244,6 @@ def test_migration_does_not_grant_unused_sequence_privileges():
 
     assert "ALL SEQUENCES" not in migration
     assert "ALTER DEFAULT PRIVILEGES" not in migration
+    assert "GRANT SELECT, INSERT ON TABLE audit_events TO legal_app" in migration
+    assert "REVOKE ALL PRIVILEGES ON TABLE" in migration
+    assert "REVOKE USAGE ON SCHEMA public FROM legal_app" in migration

@@ -2,6 +2,7 @@ $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $projectName = "legal-assistant-smoke-$PID"
 $previousPort = $env:LEGAL_ASSISTANT_HTTP_PORT
+$previousBootstrapPassword = $env:LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD
 $previousOwnerPassword = $env:LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD
 $previousAppPassword = $env:LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD
 
@@ -13,8 +14,12 @@ $listener.Start()
 $smokePort = $listener.LocalEndpoint.Port
 $listener.Stop()
 $env:LEGAL_ASSISTANT_HTTP_PORT = "$smokePort"
+$env:LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD = [guid]::NewGuid().ToString("N")
 $env:LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD = [guid]::NewGuid().ToString("N")
 $env:LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD = [guid]::NewGuid().ToString("N")
+$primaryError = $null
+$cleanupExitCode = 0
+$cleanupError = $null
 
 Push-Location $projectRoot
 try {
@@ -65,13 +70,29 @@ try {
 
     Write-Output "Compose smoke test passed on $baseUrl."
 }
+catch {
+    $primaryError = $_
+}
 finally {
-    docker compose --project-name $projectName down --volumes --remove-orphans --rmi local
+    try {
+        docker compose --project-name $projectName down --volumes --remove-orphans --rmi local
+        $cleanupExitCode = $LASTEXITCODE
+    }
+    catch {
+        $cleanupExitCode = 1
+        $cleanupError = $_
+    }
     if ($null -eq $previousPort) {
         Remove-Item Env:LEGAL_ASSISTANT_HTTP_PORT -ErrorAction SilentlyContinue
     }
     else {
         $env:LEGAL_ASSISTANT_HTTP_PORT = $previousPort
+    }
+    if ($null -eq $previousBootstrapPassword) {
+        Remove-Item Env:LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:LEGAL_ASSISTANT_POSTGRES_BOOTSTRAP_PASSWORD = $previousBootstrapPassword
     }
     if ($null -eq $previousOwnerPassword) {
         Remove-Item Env:LEGAL_ASSISTANT_POSTGRES_OWNER_PASSWORD -ErrorAction SilentlyContinue
@@ -86,4 +107,21 @@ finally {
         $env:LEGAL_ASSISTANT_POSTGRES_APP_PASSWORD = $previousAppPassword
     }
     Pop-Location
+}
+
+if ($cleanupExitCode -ne 0) {
+    $cleanupMessage = "Docker Compose cleanup failed with exit code $cleanupExitCode."
+    if ($null -ne $cleanupError) {
+        $cleanupMessage = "$cleanupMessage $($cleanupError.Exception.Message)"
+    }
+    if ($null -ne $primaryError) {
+        Write-Warning "$cleanupMessage The original failure is preserved."
+    }
+    else {
+        throw $cleanupMessage
+    }
+}
+
+if ($null -ne $primaryError) {
+    throw $primaryError
 }
