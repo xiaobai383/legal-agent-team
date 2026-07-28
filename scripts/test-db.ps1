@@ -50,6 +50,7 @@ try {
         backend\tests\test_database_integration.py `
         backend\tests\test_auth_api_integration.py `
         backend\tests\test_session_api_integration.py `
+        backend\tests\test_document_api_integration.py `
         -q
     if ($LASTEXITCODE -ne 0) { throw "PostgreSQL integration tests failed with exit code $LASTEXITCODE." }
 }
