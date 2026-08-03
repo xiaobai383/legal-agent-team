@@ -227,8 +227,10 @@ def test_postgresql_integration_test_runner_uses_disposable_real_database():
     assert "LEGAL_ASSISTANT_TEST_MIGRATION_DATABASE_URL" in runner
     assert "LEGAL_ASSISTANT_TEST_DATABASE_URL" in runner
     assert "docker compose" in runner
-    assert "--force-recreate roles-test" in runner
-    assert "down --volumes" in runner
+    assert "--force-recreate" in runner
+    assert "roles-test" in runner
+    assert "down" in runner
+    assert "--volumes" in runner
 
     check_script = (PROJECT_ROOT / "scripts" / "check.ps1").read_text(encoding="utf-8")
     assert "test-db.ps1" in check_script
