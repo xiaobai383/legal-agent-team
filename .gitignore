@@ -12,3 +12,11 @@ dist/
 .coverage
 htmlcov/
 *.tsbuildinfo
+
+# local agent tooling & personal files
+/.mimocode/
+/legal_agent_team/.workbuddy/
+/qdrant_data/
+面试准备_*
+/legal_agent_team/*面试准备*
+/legal_agent_team/生成*.py

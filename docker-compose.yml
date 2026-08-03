@@ -1,4 +1,13 @@
+# Service block ownership (parallel milestones):
+#   --- Milestone 1-2: core ---   db, roles, migrate, bootstrap, api, web
+#   --- Milestone 3: documents ---  (no new service; storage backend optional)
+#   --- Milestone 4: retrieval ---  qdrant  (owned by feat/m4-* branch)
+#   --- Milestone 5: orchestration --- redis, worker  (owned by feat/m5-* branch)
+#   --- Milestone 8: observability/deploy --- minio, prometheus, loki, grafana,
+#         caddy (owned by feat/m8-* branch)
+# Each milestone only adds its own block; never edit another milestone's block.
 services:
+  # --- Milestone 1-2: core ---
   db:
     image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
     environment:

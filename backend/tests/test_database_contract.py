@@ -46,7 +46,10 @@ def test_database_module_boundaries_and_settings_exist():
     expected_modules = [
         BACKEND_ROOT / "app" / "db" / "__init__.py",
         BACKEND_ROOT / "app" / "db" / "base.py",
-        BACKEND_ROOT / "app" / "db" / "models.py",
+        BACKEND_ROOT / "app" / "db" / "models" / "__init__.py",
+        BACKEND_ROOT / "app" / "db" / "models" / "identity.py",
+        BACKEND_ROOT / "app" / "db" / "models" / "chat.py",
+        BACKEND_ROOT / "app" / "db" / "models" / "documents.py",
         BACKEND_ROOT / "app" / "db" / "session.py",
     ]
 
