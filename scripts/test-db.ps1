@@ -3,6 +3,23 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $composeFile = Join-Path $projectRoot "docker-compose.test.yml"
 $projectName = "legal-assistant-db-test-$PID"
 
+# PowerShell 5.1 treats native stderr as an ErrorRecord under $ErrorActionPreference = "Stop".
+# docker compose writes progress to stderr, so route every invocation through this helper.
+$script:DOCKER_EXIT = 0
+function Invoke-DockerCompose {
+    param([Parameter(Mandatory = $true)][string[]]$Args)
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = docker compose @Args 2>&1 | Out-String
+        $script:DOCKER_EXIT = $LASTEXITCODE
+        return $output.TrimEnd("`r", "`n")
+    }
+    finally {
+        $ErrorActionPreference = $oldEap
+    }
+}
+
 $savedEnvironment = @{
     LEGAL_ASSISTANT_TEST_POSTGRES_BOOTSTRAP_PASSWORD = $env:LEGAL_ASSISTANT_TEST_POSTGRES_BOOTSTRAP_PASSWORD
     LEGAL_ASSISTANT_TEST_POSTGRES_OWNER_PASSWORD = $env:LEGAL_ASSISTANT_TEST_POSTGRES_OWNER_PASSWORD
@@ -24,21 +41,21 @@ $cleanupError = $null
 
 Push-Location $projectRoot
 try {
-    docker compose -f $composeFile --project-name $projectName up -d --wait db-test
-    if ($LASTEXITCODE -ne 0) { throw "PostgreSQL test service did not become ready." }
+    $null = Invoke-DockerCompose @("-f", $composeFile, "--project-name", $projectName, "up", "-d", "--wait", "db-test")
+    if ($script:DOCKER_EXIT -ne 0) { throw "PostgreSQL test service did not become ready." }
 
-    docker compose -f $composeFile --project-name $projectName up --no-deps roles-test
-    if ($LASTEXITCODE -ne 0) { throw "PostgreSQL role coordination failed." }
+    $null = Invoke-DockerCompose @("-f", $composeFile, "--project-name", $projectName, "up", "--no-deps", "roles-test")
+    if ($script:DOCKER_EXIT -ne 0) { throw "PostgreSQL role coordination failed." }
 
     $ownerPassword = [guid]::NewGuid().ToString("N")
     $appPassword = [guid]::NewGuid().ToString("N")
     $env:LEGAL_ASSISTANT_TEST_POSTGRES_OWNER_PASSWORD = $ownerPassword
     $env:LEGAL_ASSISTANT_TEST_POSTGRES_APP_PASSWORD = $appPassword
-    docker compose -f $composeFile --project-name $projectName up --no-deps --force-recreate roles-test
-    if ($LASTEXITCODE -ne 0) { throw "PostgreSQL role credential synchronization failed." }
+    $null = Invoke-DockerCompose @("-f", $composeFile, "--project-name", $projectName, "up", "--no-deps", "--force-recreate", "roles-test")
+    if ($script:DOCKER_EXIT -ne 0) { throw "PostgreSQL role credential synchronization failed." }
 
-    $binding = docker compose -f $composeFile --project-name $projectName port db-test 5432
-    if ($LASTEXITCODE -ne 0 -or -not $binding) {
+    $binding = Invoke-DockerCompose @("-f", $composeFile, "--project-name", $projectName, "port", "db-test", "5432")
+    if ($script:DOCKER_EXIT -ne 0 -or -not $binding) {
         throw "PostgreSQL test port could not be resolved."
     }
     $postgresPort = ($binding.Trim() -split ":")[-1]
@@ -59,8 +76,8 @@ catch {
 }
 finally {
     try {
-        docker compose -f $composeFile --project-name $projectName down --volumes --remove-orphans
-        $cleanupExitCode = $LASTEXITCODE
+        $null = Invoke-DockerCompose @("-f", $composeFile, "--project-name", $projectName, "down", "--volumes", "--remove-orphans")
+        $cleanupExitCode = $script:DOCKER_EXIT
     }
     catch {
         $cleanupExitCode = 1
