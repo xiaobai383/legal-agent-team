@@ -70,6 +70,10 @@ def test_model_metadata_declares_the_database_boundary():
         "refresh_tokens",
         "audit_events",
         "login_rate_limits",
+        "documents",
+        "document_pages",
+        "document_placeholders",
+        "document_redactions",
     }
 
 

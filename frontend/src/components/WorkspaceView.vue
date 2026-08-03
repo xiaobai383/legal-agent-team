@@ -2,6 +2,7 @@
 import {
   Check,
   FileText,
+  FolderOpen,
   LogOut,
   Menu,
   MessageSquareText,
@@ -16,11 +17,14 @@ import { computed, onMounted, ref } from 'vue'
 import type { User } from '../api/auth'
 import { useSessionsStore } from '../stores/sessions'
 
+import DocumentsPanel from './DocumentsPanel.vue'
+
 
 defineProps<{ user: User }>()
 
 const emit = defineEmits<{ logout: [] }>()
 const sessions = useSessionsStore()
+const activeTab = ref<'conversation' | 'documents'>('conversation')
 const sidebarOpen = ref(false)
 const editingId = ref<string | null>(null)
 const editingTitle = ref('')
@@ -244,11 +248,37 @@ function roleLabel(role: string) {
         </div>
       </header>
 
-      <div v-if="sessions.error" class="workspace-error" role="alert">
+      <div class="tab-bar" role="tablist">
+        <button
+          class="tab-button"
+          :class="{ 'tab-button--active': activeTab === 'conversation' }"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'conversation'"
+          @click="activeTab = 'conversation'"
+        >
+          <MessageSquareText :size="14" aria-hidden="true" />
+          对话
+        </button>
+        <button
+          class="tab-button"
+          :class="{ 'tab-button--active': activeTab === 'documents' }"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'documents'"
+          @click="activeTab = 'documents'"
+        >
+          <FolderOpen :size="14" aria-hidden="true" />
+          文件
+        </button>
+      </div>
+
+      <div v-if="sessions.error && activeTab === 'conversation'" class="workspace-error" role="alert">
         {{ sessions.error }}
       </div>
 
-      <div class="message-scroll" aria-live="polite">
+      <DocumentsPanel v-if="activeTab === 'documents'" class="tab-content" />
+      <div v-else class="message-scroll" aria-live="polite">
         <div v-if="!sessions.selectedSessionId" class="empty-state">
           <MessageSquareText :size="28" :stroke-width="1.5" aria-hidden="true" />
           <p>选择或新建会话</p>

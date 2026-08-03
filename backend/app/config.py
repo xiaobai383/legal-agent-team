@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -31,6 +32,39 @@ class Settings(BaseSettings):
     bootstrap_admin_email: str = "admin@example.com"
     bootstrap_admin_password: SecretStr | None = None
     bootstrap_admin_display_name: str = "Administrator"
+
+    # --- Milestone 3: secure document processing ---------------------------
+    # Master key-encryption key (KEK) for envelope encryption. Any string is
+    # accepted; the crypto layer derives a 32-byte AES key from it. Defaulted
+    # only for development — production must override via the environment.
+    document_master_kek: SecretStr = SecretStr(
+        "development-only-document-master-kek-change-before-production"
+    )
+    # Object storage backend. Filesystem is the default, testable-anywhere
+    # provider; MinIO is opt-in behind configuration (Feature Flag).
+    document_storage_backend: Literal["filesystem", "minio"] = "filesystem"
+    document_storage_root: str = "var/documents"
+    document_minio_endpoint: str | None = None
+    document_minio_access_key: SecretStr | None = None
+    document_minio_secret_key: SecretStr | None = None
+    document_minio_bucket: str = "legal-documents"
+    document_minio_secure: bool = True
+    # OCR provider for scanned/image input. Mock is the default so the whole
+    # pipeline runs and tests without heavy ML dependencies.
+    document_ocr_provider: Literal["mock"] = "mock"
+    # NLP-based detection is off by default; rules + checksum validators carry
+    # detection in M3.
+    document_nlp_enabled: bool = False
+    # Upload guards.
+    document_max_bytes: int = 25 * 1024 * 1024
+    document_allowed_mime_types: tuple[str, ...] = (
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "text/plain",
+        "text/markdown",
+        "image/png",
+        "image/jpeg",
+    )
 
     model_config = SettingsConfigDict(
         env_prefix="LEGAL_ASSISTANT_",

@@ -211,6 +211,80 @@ try {
         throw "The deleted session remained visible."
     }
 
+    # ── Document upload / confirm / delete ────────────────────────────────
+    $docContent = "当事人身份证 440524188001010014，联系电话 13800138000。"
+    $docBytes = [System.Text.Encoding]::UTF8.GetBytes($docContent)
+    $docBoundary = "formdata-$([guid]::NewGuid().ToString('N'))"
+    $CRLF = "`r`n"
+    $docPart = "--$docBoundary$CRLF" +
+        "Content-Disposition: form-data; name=`"file`"; filename=`"smoke.txt`"$CRLF" +
+        "Content-Type: text/plain; charset=utf-8$CRLF" + $CRLF
+    $docTail = "$CRLF--$docBoundary--$CRLF"
+    $docBody = ([System.Text.Encoding]::UTF8.GetBytes($docPart)) + $docBytes +
+        ([System.Text.Encoding]::UTF8.GetBytes($docTail))
+    $docCT = "multipart/form-data; boundary=$docBoundary"
+
+    $docDenied = $null
+    try {
+        Invoke-WebRequest -UseBasicParsing `
+            -Uri "$baseUrl/api/v1/documents" -Method Post `
+            -WebSession $webSession -ContentType $docCT -Body $docBody `
+            -TimeoutSec 15 | Out-Null
+    }
+    catch {
+        if ($null -eq $_.Exception.Response) { throw }
+        $docDenied = [int]$_.Exception.Response.StatusCode
+    }
+    if ($docDenied -ne 403) {
+        throw "Document upload without CSRF was not rejected with HTTP 403."
+    }
+
+    $docUploaded = Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/documents" -Method Post `
+        -WebSession $webSession -Headers $csrfHeaders `
+        -ContentType $docCT -Body $docBody -TimeoutSec 30
+    $documentId = $docUploaded.id
+    if (-not $documentId -or $docUploaded.status -ne "awaiting_confirmation") {
+        throw "Document upload did not reach awaiting_confirmation. Got: $($docUploaded.status)"
+    }
+    if ($docUploaded.redaction_count -lt 2) {
+        throw "Expected at least 2 PII redactions. Got: $($docUploaded.redaction_count)"
+    }
+
+    $docList = Invoke-RestMethod -Uri "$baseUrl/api/v1/documents" -WebSession $webSession -TimeoutSec 10
+    if (-not (@($docList.items).id -contains $documentId)) {
+        throw "Uploaded document was absent from the document list."
+    }
+
+    $docConfirmed = Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/documents/$documentId/confirm" -Method Post `
+        -WebSession $webSession -Headers $csrfHeaders -TimeoutSec 10
+    if ($docConfirmed.status -ne "confirmed") {
+        throw "Document confirmation did not return confirmed status. Got: $($docConfirmed.status)"
+    }
+
+    $docDelDenied = $null
+    try {
+        Invoke-WebRequest -UseBasicParsing `
+            -Uri "$baseUrl/api/v1/documents/$documentId" -Method Delete `
+            -WebSession $webSession -TimeoutSec 10 | Out-Null
+    }
+    catch {
+        if ($null -eq $_.Exception.Response) { throw }
+        $docDelDenied = [int]$_.Exception.Response.StatusCode
+    }
+    if ($docDelDenied -ne 403) {
+        throw "Document delete without CSRF was not rejected with HTTP 403."
+    }
+
+    Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/documents/$documentId" -Method Delete `
+        -WebSession $webSession -Headers $csrfHeaders -TimeoutSec 10 | Out-Null
+    $afterDocDelete = Invoke-RestMethod -Uri "$baseUrl/api/v1/documents" -WebSession $webSession -TimeoutSec 10
+    if (@($afterDocDelete.items).id -contains $documentId) {
+        throw "Deleted document remained visible in document list."
+    }
+
     Invoke-RestMethod `
         -Uri "$baseUrl/api/v1/auth/logout" `
         -Method Post `
