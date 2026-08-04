@@ -77,6 +77,15 @@ def test_model_metadata_declares_the_database_boundary():
         "document_pages",
         "document_placeholders",
         "document_redactions",
+        # Milestone 4 (window A): versioned legal corpus
+        "legal_corpus_records",
+        # Milestone 5 (window B): blackboard orchestration (parallel window)
+        "agent_tasks",
+        "blackboard_entries",
+        "reviews",
+        "run_events",
+        "runs",
+        "stages",
     }
 
 

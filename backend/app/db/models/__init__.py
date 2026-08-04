@@ -8,8 +8,11 @@ their own module without touching other domains:
   LoginRateLimit (milestone 2)
 - :mod:`app.db.models.documents` — Document, DocumentPage, DocumentPlaceholder,
   DocumentRedaction (milestone 3)
+- :mod:`app.db.models.corpus` — LegalCorpusRecord (milestone 4)
+- :mod:`app.db.models.orchestrator` — Run, Stage, AgentTask, BlackboardEntry,
+  Review, RunEvent (milestone 5)
 
-Later milestones append: corpus/rag models, orchestration models, etc.
+Later milestones append: agent models, etc.
 """
 
 from app.db.models.chat import (
@@ -19,6 +22,7 @@ from app.db.models.chat import (
     RefreshToken,
     Session,
 )
+from app.db.models.corpus import LegalCorpusRecord
 from app.db.models.documents import (
     Document,
     DocumentPage,
@@ -27,17 +31,32 @@ from app.db.models.documents import (
 )
 from app.db.models.identity import Tenant, User
 from app.db.models.mixins import _UUIDTimestampModel
+from app.db.models.orchestrator import (
+    AgentTask,
+    BlackboardEntry,
+    Review,
+    Run,
+    RunEvent,
+    Stage,
+)
 
 __all__ = [
+    "AgentTask",
     "AuditEvent",
+    "BlackboardEntry",
     "Document",
     "DocumentPage",
     "DocumentPlaceholder",
     "DocumentRedaction",
+    "LegalCorpusRecord",
     "LoginRateLimit",
     "Message",
     "RefreshToken",
+    "Review",
+    "Run",
+    "RunEvent",
     "Session",
+    "Stage",
     "Tenant",
     "User",
     "_UUIDTimestampModel",

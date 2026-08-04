@@ -38,3 +38,8 @@ class User(_UUIDTimestampModel):
         nullable=False,
         server_default=text("true"),
     )
+    is_admin: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+    )

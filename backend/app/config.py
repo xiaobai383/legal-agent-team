@@ -66,6 +66,41 @@ class Settings(BaseSettings):
         "image/jpeg",
     )
 
+    # --- Milestone 5: blackboard orchestration ----------------------------
+    # Feature Flag: the run trigger endpoint is off unless explicitly enabled.
+    orchestration_enabled: bool = False
+    # Celery broker/backend; the compose stack points these at the redis
+    # service. Defaults target a local Redis for development.
+    celery_broker_url: str = "redis://127.0.0.1:6379/0"
+    celery_result_backend: str | None = None
+    # Eager mode runs tasks inline (no broker) — used by unit/integration tests.
+    celery_task_always_eager: bool = False
+    # PostgreSQL checkpointer for the LangGraph state machine (migration 0005
+    # creates the tables; grants are limited to legal_app).
+    celery_checkpoint_enabled: bool = True
+
+    # --- Milestone 4: legal corpus RAG ------------------------------------
+    # Qdrant vector store. The compose stack publishes 127.0.0.1:6333; the
+    # in-memory backend is only used by tests.
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_collection_corpus: str = "legal_corpus"
+    qdrant_collection_documents: str = "legal_user_documents"
+    # Embedding backend. "bge" is the production path (BGE-M3 + BGE reranker,
+    # local CPU, first-use weight download allowed); "deterministic" is the
+    # reproducible offline stand-in used by tests and local development.
+    embedding_backend: Literal["bge", "deterministic"] = "bge"
+    embedding_model_name: str = "BAAI/bge-m3"
+    embedding_dim: int = 1024
+    reranker_model_name: str = "BAAI/bge-reranker-base"
+    # Chunking of confirmed redacted document pages.
+    rag_chunk_chars: int = 600
+    rag_chunk_overlap: int = 100
+    # RRF fusion constant and per-source fetch depth.
+    rag_rrf_k: int = 60
+    rag_search_fetch: int = 50
+    # Expired-law downweighting multiplier.
+    rag_expired_multiplier: float = 0.3
+
     model_config = SettingsConfigDict(
         env_prefix="LEGAL_ASSISTANT_",
         env_file=".env",

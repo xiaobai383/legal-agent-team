@@ -69,8 +69,8 @@ def bootstrap_admin(settings: Settings | None = None) -> BootstrapResult:
                 user_id = connection.scalar(
                     text(
                         "INSERT INTO users "
-                        "(tenant_id, email, password_hash, display_name, is_active) "
-                        "VALUES (:tenant_id, :email, :password_hash, :display_name, true) "
+                        "(tenant_id, email, password_hash, display_name, is_active, is_admin) "
+                        "VALUES (:tenant_id, :email, :password_hash, :display_name, true, true) "
                         "RETURNING id"
                     ),
                     {

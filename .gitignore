@@ -20,3 +20,6 @@ htmlcov/
 面试准备_*
 /legal_agent_team/*面试准备*
 /legal_agent_team/生成*.py
+
+# Milestone 3 filesystem document storage (runtime artifacts)
+var/
