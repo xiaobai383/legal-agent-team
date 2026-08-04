@@ -15,6 +15,18 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def _include_object(object, name, type_, reflected, compare_to):
+    """Exclude the LangGraph checkpointer tables from autogenerate diffs.
+
+    They are infrastructure owned by the PostgresSaver library (migration
+    0005), not SQLAlchemy application models; ``alembic check`` must not
+    propose dropping them.
+    """
+    if type_ == "table" and name.startswith("checkpoint"):
+        return False
+    return True
+
+
 def _database_url() -> str:
     url = os.environ.get("LEGAL_ASSISTANT_MIGRATION_DATABASE_URL")
     if url:
@@ -32,6 +44,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        include_object=_include_object,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -50,6 +63,7 @@ def run_migrations_online() -> None:
             connection=connection,
             target_metadata=target_metadata,
             compare_type=True,
+            include_object=_include_object,
         )
         with context.begin_transaction():
             context.run_migrations()

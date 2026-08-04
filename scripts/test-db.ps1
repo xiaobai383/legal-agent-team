@@ -27,6 +27,7 @@ $savedEnvironment = @{
     LEGAL_ASSISTANT_TEST_BOOTSTRAP_DATABASE_URL = $env:LEGAL_ASSISTANT_TEST_BOOTSTRAP_DATABASE_URL
     LEGAL_ASSISTANT_TEST_MIGRATION_DATABASE_URL = $env:LEGAL_ASSISTANT_TEST_MIGRATION_DATABASE_URL
     LEGAL_ASSISTANT_TEST_DATABASE_URL = $env:LEGAL_ASSISTANT_TEST_DATABASE_URL
+    LEGAL_ASSISTANT_TEST_QDRANT_URL = $env:LEGAL_ASSISTANT_TEST_QDRANT_URL
 }
 
 $bootstrapPassword = [guid]::NewGuid().ToString("N")
@@ -63,11 +64,23 @@ try {
     $env:LEGAL_ASSISTANT_TEST_MIGRATION_DATABASE_URL = "postgresql+psycopg://legal_owner:$ownerPassword@127.0.0.1:$postgresPort/legal_assistant_test"
     $env:LEGAL_ASSISTANT_TEST_DATABASE_URL = "postgresql+psycopg://legal_app:$appPassword@127.0.0.1:$postgresPort/legal_assistant_test"
 
+    # --- Milestone 4: disposable Qdrant for RAG integration tests ---
+    $null = Invoke-DockerCompose @("-f", $composeFile, "--project-name", $projectName, "up", "-d", "--wait", "qdrant-test")
+    if ($script:DOCKER_EXIT -ne 0) { throw "Qdrant test service did not become ready." }
+    $qdrantBinding = Invoke-DockerCompose @("-f", $composeFile, "--project-name", $projectName, "port", "qdrant-test", "6333")
+    if ($script:DOCKER_EXIT -ne 0 -or -not $qdrantBinding) {
+        throw "Qdrant test port could not be resolved."
+    }
+    $qdrantPort = ($qdrantBinding.Trim() -split ":")[-1]
+    $env:LEGAL_ASSISTANT_TEST_QDRANT_URL = "http://127.0.0.1:$qdrantPort"
+
     & "backend\.venv\Scripts\python.exe" -m pytest `
         backend\tests\test_database_integration.py `
         backend\tests\test_auth_api_integration.py `
         backend\tests\test_session_api_integration.py `
         backend\tests\test_document_api_integration.py `
+        backend\tests\test_rag_api_integration.py `
+        backend\tests\test_orchestrator_api_integration.py `
         -q
     if ($LASTEXITCODE -ne 0) { throw "PostgreSQL integration tests failed with exit code $LASTEXITCODE." }
 }

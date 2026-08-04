@@ -35,3 +35,34 @@ services:
       db-test:
         condition: service_healthy
     restart: "no"
+
+  # --- Milestone 4: retrieval (Qdrant) integration ---
+  qdrant-test:
+    image: qdrant/qdrant:v1.13.5@sha256:7c648cc0883113b2046d6def26da345b61a8e4caa16b0df206eacc01d516bdda
+    ports:
+      - "127.0.0.1::6333"
+    tmpfs:
+      - /qdrant/storage
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333 || exit 1'
+      interval: 2s
+      timeout: 2s
+      retries: 20
+      start_period: 2s
+
+  # --- Milestone 5: orchestration (Redis) integration ---
+  redis-test:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1::6379"
+    healthcheck:
+      test:
+        - CMD
+        - redis-cli
+        - ping
+      interval: 2s
+      timeout: 2s
+      retries: 20
+      start_period: 2s

@@ -5,6 +5,9 @@ from app.auth.router import router as auth_router
 from app.config import Settings, get_settings
 from app.db.session import create_database_engine, create_session_factory
 from app.documents.router import router as documents_router
+from app.orchestrator.celery_app import configure_celery
+from app.orchestrator.router import router as orchestrator_router
+from app.rag.router import router as rag_router
 from app.sessions.router import router as sessions_router
 from app.system import router as system_router
 
@@ -73,12 +76,37 @@ def _openapi_with_auth_contract(application: FastAPI) -> dict:
                     operation["security"] = [
                         {"AccessCookie": [], "CsrfCookie": [], "CsrfHeader": []}
                     ]
+        elif path.startswith("/api/v1/admin/"):
+            # Milestone 4 admin corpus routes: reads need the access cookie,
+            # writes additionally require the CSRF cookie + header.
+            for method, operation in methods.items():
+                if not isinstance(operation, dict):
+                    continue
+                if method == "get":
+                    operation["security"] = [{"AccessCookie": []}]
+                else:
+                    operation["security"] = [
+                        {"AccessCookie": [], "CsrfCookie": [], "CsrfHeader": []}
+                    ]
+        elif path.startswith("/api/v1/runs"):
+            # Milestone 5 orchestration routes: reads need the access cookie,
+            # writes additionally require the CSRF cookie + header.
+            for method, operation in methods.items():
+                if not isinstance(operation, dict):
+                    continue
+                if method == "get":
+                    operation["security"] = [{"AccessCookie": []}]
+                else:
+                    operation["security"] = [
+                        {"AccessCookie": [], "CsrfCookie": [], "CsrfHeader": []}
+                    ]
     application.openapi_schema = schema
     return schema
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    configure_celery(settings)
     application = FastAPI(
         title="Legal Assistant API",
         version=settings.app_version,
@@ -97,6 +125,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(auth_router)
     application.include_router(sessions_router)
     application.include_router(documents_router)
+    application.include_router(rag_router)
+    application.include_router(orchestrator_router)
     application.openapi = lambda: _openapi_with_auth_contract(application)  # type: ignore[method-assign]
     return application
 
